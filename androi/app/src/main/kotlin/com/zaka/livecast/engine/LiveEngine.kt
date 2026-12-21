@@ -1,0 +1,542 @@
+package com.zaka.livecast.engine
+
+import android.content.Context
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Surface
+
+import com.zaka.livecast.camera.Camera2Source
+import com.zaka.livecast.gl.GlCompositor
+import com.zaka.livecast.media.AacDecoder
+import com.zaka.livecast.media.AacEncoder
+import com.zaka.livecast.media.H264Decoder
+import com.zaka.livecast.media.H264Encoder
+import com.zaka.livecast.overlay.OverlayComposer
+import com.zaka.livecast.overlay.OverlaySpec
+import com.zaka.livecast.rtmp.RtmpIngestServer
+import com.zaka.livecast.rtmp.RtmpPublisher
+import java.io.File
+import java.nio.ByteBuffer
+
+/** Ghi bản sao MP4 cục bộ trong lúc live. */
+class Mp4Recorder(private val path: String) {
+    private var muxer: MediaMuxer? = null
+    private var videoTrack = -1
+    private var audioTrack = -1
+    private var started = false
+    private var videoFormat: MediaFormat? = null
+    private var audioFormat: MediaFormat? = null
+
+    fun setVideoFormat(f: MediaFormat) {
+        videoFormat = f
+        tryStart()
+    }
+
+    fun setAudioFormat(f: MediaFormat) {
+        audioFormat = f
+        tryStart()
+    }
+
+    private fun tryStart() {
+        if (started) return
+        val v = videoFormat ?: return
+        if (audioFormat == null) return
+        try {
+            val m = MediaMuxer(path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            videoTrack = m.addTrack(v)
+            audioTrack = m.addTrack(audioFormat!!)
+            m.start()
+            muxer = m
+            started = true
+        } catch (_: Exception) {
+        }
+    }
+
+    fun writeVideo(data: ByteArray, keyframe: Boolean, ptsUs: Long) {
+        if (!started) return
+        val m = muxer ?: return
+        try {
+            val buf = ByteBuffer.allocateDirect(data.size)
+            buf.put(data)
+            buf.position(0)
+            val info = android.media.MediaCodec.BufferInfo()
+            info.set(0, data.size, ptsUs, if (keyframe) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            m.writeSampleData(videoTrack, buf, info)
+        } catch (_: Exception) {}
+    }
+
+    fun writeAudio(data: ByteArray, ptsUs: Long) {
+        if (!started) return
+        val m = muxer ?: return
+        try {
+            val buf = ByteBuffer.allocateDirect(data.size)
+            buf.put(data)
+            buf.position(0)
+            val info = android.media.MediaCodec.BufferInfo()
+            info.set(0, data.size, ptsUs, 0)
+            m.writeSampleData(audioTrack, buf, info)
+        } catch (_: Exception) {}
+    }
+
+    fun stop() {
+        try { muxer?.stop() } catch (_: Exception) {}
+        try { muxer?.release() } catch (_: Exception) {}
+        muxer = null
+        started = false
+    }
+}
+
+class StreamConfig(map: Map<String, *>) {
+    val url: String = map["streamUrl"] as? String ?: ""
+    val width: Int = (map["width"] as? Number)?.toInt() ?: 1280
+    val height: Int = (map["height"] as? Number)?.toInt() ?: 720
+    val fps: Int = (map["fps"] as? Number)?.toInt() ?: 30
+    val videoBitrate: Int = (map["videoBitrate"] as? Number)?.toInt() ?: 2500000
+    val audioBitrate: Int = (map["audioBitrate"] as? Number)?.toInt() ?: 128000
+    val audioEnabled: Boolean = map["audioEnabled"] as? Boolean ?: true
+    val autoReconnect: Boolean = map["autoReconnect"] as? Boolean ?: true
+    val recordLocal: Boolean = map["recordLocal"] as? Boolean ?: false
+    val landscape: Boolean = (map["orientation"] as? String) == "landscape"
+    val source: String = map["source"] as? String ?: "cam"
+}
+
+class LiveEngine(
+    private val context: Context,
+    private val onStats: (Map<String, Any?>) -> Unit,
+    private val onLog: (String) -> Unit,
+) {
+    private var glThread: HandlerThread? = null
+    private var gl: Handler? = null
+
+    private var compositor: GlCompositor? = null
+    private var camera: Camera2Source? = null
+    private var overlayComposer: OverlayComposer? = null
+    private var overlaySpec = OverlaySpec(null)
+
+    private var publisher: RtmpPublisher? = null
+    private var videoEncoder: H264Encoder? = null
+    private var audioEncoder: AacEncoder? = null
+    private var ingestServer: RtmpIngestServer? = null
+    private var videoDecoder: H264Decoder? = null
+    private var audioDecoder: AacDecoder? = null
+    private var recorder: Mp4Recorder? = null
+
+    private var previewSurface: Surface? = null
+    private var previewW = 720
+    private var previewH = 1280
+
+    @Volatile private var renderRunning = false
+    private var config = StreamConfig(emptyMap<String, Any?>())
+    private var micOn = true
+    private var useIngest = false
+
+    @Volatile var previewing = false; private set
+    @Volatile var streaming = false; private set
+    @Volatile var recording = false; private set
+    @Volatile var serverRunning = false; private set
+    @Volatile var serverClients = 0; private set
+    @Volatile private var framesIn = 0L
+    @Volatile private var bytesOut = 0L
+    @Volatile private var streamStartMs = 0L
+    @Volatile private var lastError: String? = null
+    private var currentSource = "cam"
+
+    private val glReady get() = compositor?.ready == true
+
+    init {
+        val ht = HandlerThread("livecast-gl")
+        ht.start()
+        glThread = ht
+        gl = Handler(ht.looper)
+        camera = Camera2Source(context) { msg -> onLog(msg) }
+    }
+
+    // ---------- preview ----------
+
+    fun attachPreview(surface: Surface, width: Int, height: Int) {
+        previewSurface = surface
+        previewW = if (width > 0) width else 720
+        previewH = if (height > 0) height else 1280
+        gl?.post {
+            if (!glReady) {
+                val c = GlCompositor()
+                if (c.init(surface, null, previewW, previewH)) {
+                    c.setViewport(previewW, previewH)
+                    compositor = c
+                    overlayComposer = OverlayComposer(config.width, config.height)
+                    renderOverlayFrame(0f)
+                    startRenderLoop()
+                } else {
+                    onLog("không tạo được OpenGL context")
+                }
+            } else {
+                compositor?.setViewport(previewW, previewH)
+            }
+        }
+    }
+
+    fun detachPreview() {
+        previewSurface = null
+    }
+
+    private fun startRenderLoop() {
+        if (renderRunning) return
+        renderRunning = true
+        val t = Thread {
+            var last = System.nanoTime()
+            while (renderRunning) {
+                val now = System.nanoTime()
+                val dt = ((now - last) / 1_000_000_000.0).toFloat()
+                last = now
+                val fps = if (streaming) config.fps else 30
+                val frameMs = (1000 / fps.coerceIn(10, 60)).toLong()
+                val t0 = System.currentTimeMillis()
+                try {
+                    renderOverlayFrame(dt)
+                    compositor?.draw(useIngest, overlaySpec.videoVisible)
+                } catch (e: Exception) {
+                    onLog("render: ${e.message ?: ""}")
+                }
+                val spent = System.currentTimeMillis() - t0
+                val sleep = frameMs - spent
+                if (sleep > 0) {
+                    try { Thread.sleep(sleep) } catch (_: InterruptedException) { break }
+                }
+            }
+        }.also { it.isDaemon = true; it.name = "livecast-render"; it.start() }
+    }
+
+    private fun renderOverlayFrame(dt: Float) {
+        val composer = overlayComposer ?: return
+        val bmp = composer.bitmap
+        if (bmp.width != config.width || bmp.height != config.height) {
+            overlayComposer = OverlayComposer(config.width, config.height)
+            overlayComposer?.render(overlaySpec, dt)
+        } else {
+            composer.render(overlaySpec, dt)
+        }
+        compositor?.setOverlay(overlayComposer?.bitmap)
+    }
+
+    fun setOverlay(json: String) {
+        val oldVideo = overlaySpec.videoPath
+        overlaySpec = OverlaySpec(json)
+        if (oldVideo != overlaySpec.videoPath) {
+            setupPip(overlaySpec.videoPath)
+        }
+        gl?.post { overlayComposer?.invalidateAssets() }
+    }
+
+    private fun setupPip(path: String?) {
+        val surface = compositor?.pipSurface() ?: return
+        if (path.isNullOrEmpty()) return
+        try {
+            val mp = android.media.MediaPlayer()
+            mp.setDataSource(path)
+            mp.setSurface(surface)
+            mp.isLooping = true
+            mp.setVolume(0f, 0f)
+            mp.prepareAsync()
+            mp.setOnPreparedListener { it.start() }
+        } catch (e: Exception) {
+            onLog("video PiP lỗi: ${e.message ?: ""}")
+        }
+    }
+
+    // ---------- source ----------
+
+    fun startPreview(source: String): Boolean {
+        currentSource = source
+        useIngest = source == "rtmp"
+        if (useIngest) {
+            return startIngestPath()
+        }
+        stopIngestItems()
+        val c = compositor
+        val st = c?.cameraSurfaceTexture()
+        if (c == null || st == null) {
+            onLog("preview chưa sẵn sàng")
+            return false
+        }
+        camera?.rememberTexture(st)
+        previewing = true
+        return camera?.start(
+            st,
+            preferExternal = source == "hdmi",
+            preferFront = false,
+            targetWidth = config.width,
+            targetHeight = config.height,
+        ) ?: false
+    }
+
+    fun stopPreview() {
+        camera?.stop()
+        previewing = false
+    }
+
+    fun switchCamera(): Boolean {
+        val ok = camera?.switchToNext() ?: false
+        return ok
+    }
+
+    // ---------- ingest (RTMP in) ----------
+
+    private fun startIngestPath(): Boolean {
+        val port = ingestPort
+        if (!startServer(port)) return false
+        val surface = compositor?.ingestSurface()
+        if (surface == null) {
+            onLog("chưa có surface nhận luồng")
+            return false
+        }
+        if (videoDecoder == null) {
+            val d = H264Decoder(surface) { onLog(it) }
+            if (d.configure(config.width, config.height)) {
+                videoDecoder = d
+                previewing = true
+                return true
+            }
+            return false
+        }
+        return true
+    }
+
+    private var ingestPort = 1935
+
+    fun startServer(port: Int): Boolean {
+        ingestPort = port
+        if (serverRunning) return true
+        val server = RtmpIngestServer(port, object : RtmpIngestServer.Listener {
+            override fun onPublishStart() {
+                serverClients = 1
+                previewing = true
+                pushStats()
+            }
+
+            override fun onVideoConfig(sps: ByteArray, pps: ByteArray) {
+                videoDecoder?.setCsd(sps, pps)
+            }
+
+            override fun onVideoFrame(data: ByteArray, isKeyframe: Boolean, ptsMs: Long) {
+                framesIn++
+                videoDecoder?.feed(data, ptsMs)
+                videoDecoder?.drainNow()
+            }
+
+            override fun onAudioConfig(asc: ByteArray) {
+                if (micOn) {
+                    val ad = AacDecoder { onLog(it) }
+                    if (ad.start(asc)) audioDecoder = ad
+                }
+            }
+
+            override fun onAudioFrame(data: ByteArray, ptsMs: Long) {
+                audioDecoder?.feed(data, ptsMs)
+            }
+
+            override fun onPublishStop() {
+                serverClients = 0
+                pushStats()
+            }
+        }) { onLog(it) }
+        val ok = server.start()
+        if (ok) {
+            ingestServer = server
+            serverRunning = true
+            pushStats()
+        }
+        return ok
+    }
+
+    fun stopServer() {
+        stopIngestItems()
+        pushStats()
+    }
+
+    private fun stopIngestItems() {
+        try { ingestServer?.stop() } catch (_: Exception) {}
+        ingestServer = null
+        serverRunning = false
+        serverClients = 0
+        try { videoDecoder?.stop() } catch (_: Exception) {}
+        videoDecoder = null
+        try { audioDecoder?.stop() } catch (_: Exception) {}
+        audioDecoder = null
+    }
+
+    // ---------- stream out ----------
+
+    fun startStream(map: Map<String, *>): Boolean {
+        if (streaming) return true
+        config = StreamConfig(map)
+        micOn = config.audioEnabled
+        lastError = null
+        val g = gl ?: return false
+        var ok = false
+        val latch = java.util.concurrent.CountDownLatch(1)
+        g.post {
+            try {
+                val w = if (config.landscape) config.width else config.height
+                val h = if (config.landscape) config.height else config.width
+                val enc = H264Encoder(
+                    w, h, config.fps, config.videoBitrate,
+                    onConfig = { sps, pps -> publisher?.sendVideoConfig(sps, pps) },
+                    onFrame = { data, key, pts ->
+                        bytesOut += data.size
+                        publisher?.sendVideo(data, key, pts)
+                        if (recording) recorder?.writeVideo(data, key, pts)
+                    },
+                    onLog = { onLog(it) },
+                    onFormat = { f -> if (recording) recorder?.setVideoFormat(f) },
+                )
+                if (enc.start()) {
+                    videoEncoder = enc
+                    val encSurface = enc.inputSurface
+                    if (encSurface != null) {
+                        compositor?.attachEncoderSurface(encSurface, w, h)
+                        ok = true
+                    }
+                }
+            } catch (e: Exception) {
+                onLog("bắt đầu encode lỗi: ${e.message ?: ""}")
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await()
+        if (!ok) {
+            onLog("không khởi động được bộ mã hoá")
+            return false
+        }
+
+        if (config.recordLocal) startRecording()
+
+        publisher = RtmpPublisher(config.url) { onLog(it) }
+        Thread {
+            val connected = publisher?.connect() ?: false
+            if (connected) {
+                publisher?.sendMetadata(
+                    if (config.landscape) config.width else config.height,
+                    if (config.landscape) config.height else config.width,
+                    config.fps, config.videoBitrate, config.audioBitrate
+                )
+                streaming = true
+                streamStartMs = System.currentTimeMillis()
+                startAudio()
+                videoEncoder?.requestKeyframe()
+                pushStats()
+            } else {
+                lastError = "Không kết nối được máy chủ RTMP"
+                onLog(lastError!!)
+                stopStreamInternal()
+                pushStats()
+            }
+        }.also { it.isDaemon = true; it.start() }
+        return true
+    }
+
+    private fun startAudio() {
+        if (!config.audioEnabled) return
+        val enc = AacEncoder(
+            sampleRate = 44100,
+            channelCount = 1,
+            bitrate = config.audioBitrate,
+            onConfig = { asc -> publisher?.sendAudioConfig(asc) },
+            onFrame = { data, pts ->
+                publisher?.sendAudio(data, pts)
+                if (recording) recorder?.writeAudio(data, pts)
+            },
+            onLog = { onLog(it) },
+            onFormat = { f -> if (recording) recorder?.setAudioFormat(f) },
+        )
+        if (enc.start()) audioEncoder = enc else onLog("không mở được micro")
+    }
+
+    fun stopStream() {
+        stopStreamInternal()
+        pushStats()
+    }
+
+    private fun stopStreamInternal() {
+        streaming = false
+        try { audioEncoder?.stop() } catch (_: Exception) {}
+        audioEncoder = null
+        try { publisher?.close() } catch (_: Exception) {}
+        publisher = null
+        gl?.post {
+            try {
+                compositor?.detachEncoderSurface()
+                videoEncoder?.stop()
+            } catch (_: Exception) {}
+            videoEncoder = null
+        }
+        if (recording) stopRecording()
+        streamStartMs = 0
+        bytesOut = 0
+        framesIn = 0
+    }
+
+    fun setMic(enabled: Boolean) {
+        micOn = enabled
+        if (!enabled) {
+            try { audioEncoder?.stop() } catch (_: Exception) {}
+            audioEncoder = null
+        } else if (streaming && audioEncoder == null) {
+            startAudio()
+        }
+    }
+
+    fun setPort(port: Int) { ingestPort = port }
+
+    // ---------- recording ----------
+
+    fun startRecording(): Boolean {
+        val dir = File(context.getExternalFilesDir(null), "recordings")
+        if (!dir.exists()) dir.mkdirs()
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val f = File(dir, "livecast_$stamp.mp4")
+        val r = Mp4Recorder(f.absolutePath)
+        recorder = r
+        recording = true
+        onLog("ghi bản sao: ${f.name}")
+        return true
+    }
+
+    fun stopRecording() {
+        recording = false
+        try { recorder?.stop() } catch (_: Exception) {}
+        recorder = null
+    }
+
+    // ---------- stats ----------
+
+    private fun pushStats() {
+        val stats = mapOf(
+            "previewing" to previewing,
+            "streaming" to streaming,
+            "recording" to recording,
+            "serverRunning" to serverRunning,
+            "serverClients" to serverClients,
+            "bitrateKbps" to ((bytesOut * 8) / 1000 / ((System.currentTimeMillis() - streamStartMs).coerceAtLeast(1) / 1000).coerceAtLeast(1)).toInt(),
+            "seconds" to if (streamStartMs > 0) ((System.currentTimeMillis() - streamStartMs) / 1000).toInt() else 0,
+            "error" to lastError,
+            "framesIn" to framesIn.toInt(),
+            "source" to currentSource,
+        )
+        bytesOut = 0
+        onStats(stats)
+    }
+
+    fun release() {
+        stopStreamInternal()
+        stopIngestItems()
+        camera?.stop()
+        renderRunning = false
+        gl?.post { try { compositor?.release() } catch (_: Exception) {} }
+        try { glThread?.quitSafely() } catch (_: Exception) {}
+        glThread = null
+        gl = null
+    }
+}
