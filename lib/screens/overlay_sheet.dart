@@ -1,19 +1,19 @@
 import 'package:flutter/material.dart';
 
 import '../core/live_bridge.dart';
-import '../core/live_types.dart';
+import '../core/live_types.dart' as live_types;
 
 class OverlaySheet extends StatefulWidget {
   const OverlaySheet({super.key, required this.overlay});
 
-  final OverlayState overlay;
+  final live_types.OverlayState overlay;
 
   @override
   State<OverlaySheet> createState() => _OverlaySheetState();
 }
 
 class _OverlaySheetState extends State<OverlaySheet> {
-  late final OverlayState _ov = OverlayState.fromJson(widget.overlay.toJson());
+  late final live_types.OverlayState _ov = live_types.OverlayState.fromJson(widget.overlay.toJson());
   final LiveBridge _bridge = LiveBridge.instance;
 
   void _push() {

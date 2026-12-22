@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/live_bridge.dart';
-import '../core/live_types.dart';
+import '../core/live_types.dart' as live_types;
 import 'overlay_sheet.dart';
 import 'settings_page.dart';
 
@@ -22,7 +22,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final LiveBridge _bridge = LiveBridge.instance;
 
   LiveConfig _config = LiveConfig();
-  OverlayState _overlay = OverlayState();
+  live_types.OverlayState _overlay = live_types.OverlayState();
   LiveStats _stats = LiveStats.empty;
 
   StreamSubscription<LiveStats>? _statsSub;
@@ -88,7 +88,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       }
       if (ov is Map<String, dynamic>) {
-        _overlay = OverlayState.fromJson(ov);
+        _overlay = live_types.OverlayState.fromJson(ov);
       }
     } catch (_) {
       // file cấu hình hỏng -> dùng mặc định
@@ -182,7 +182,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _openOverlaySheet() async {
     setState(() => _editScore = true);
-    final updated = await showModalBottomSheet<OverlayState>(
+    final updated = await showModalBottomSheet<live_types.OverlayState>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
