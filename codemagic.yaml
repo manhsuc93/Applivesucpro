@@ -1,111 +1,167 @@
 workflows:
-  # ────────────────────────────────────────────────────────────────
-  # 1) M2: ra CẢ APK và IPA trong một lần chạy (cần Apple Developer)
-  # ────────────────────────────────────────────────────────────────
-  live-sucpro-both:
-    name: Live _Sucpro - APK + IPA (Mac M2)
+  # Recommended first build: APK for testing + unsigned iOS IPA.
+  # This workflow does not require an Android keystore or paid Apple Developer account.
+  live-sucpro-both-test:
+    name: Live Sucpro - Android APK + iOS unsigned IPA
     instance_type: mac_mini_m2
-    max_build_duration: 60
+    max_build_duration: 90
     environment:
       flutter: 3.35.5
       xcode: latest
       cocoapods: default
-      # Ký Android: upload keystore trong Codemagic > Code signing identities
-      # đặt tên là livecast_keystore (hoặc sửa lại cho khớp).
-      android_signing:
-        - livecast_keystore
-      # Ký iOS: cần App Store Connect key + provisioning profile trong Codemagic.
-      ios_signing:
-        distribution_type: ad_hoc
-        bundle_identifier: com.zaka.livecast
       vars:
-        BUNDLE_ID: com.zaka.livecast
+        APP_VERSION: "1.2.0"
+        BUILD_NUMBER: "3"
     cache:
       cache_paths:
         - ~/.pub-cache
         - ~/Library/Caches/CocoaPods
     scripts:
-      - name: Lấy package
-        script: flutter pub get
-      - name: Build APK (release)
+      - name: Check toolchain
+        script: |
+          flutter --version
+          dart --version
+          xcodebuild -version
+      - name: Get Flutter packages
+        script: |
+          flutter pub get
+      - name: Prepare missing Gradle Wrapper
+        script: bash scripts/ensure_gradle_wrapper.sh
+      - name: Build Android test APK
         script: |
           flutter build apk --release \
             --target-platform android-arm,android-arm64 \
-            --build-name=1.2.0 --build-number=3
-      - name: Cài Pod
+            --build-name="$APP_VERSION" \
+            --build-number="$BUILD_NUMBER"
+      - name: Install iOS CocoaPods
         script: |
           cd ios
           pod install
-      - name: Chuẩn bị profile ký iOS
+          cd ..
+      - name: Build iOS without code signing
         script: |
-          xcode-project use-profiles
-      - name: Build IPA (release)
+          flutter build ios --release --no-codesign \
+            --build-name="$APP_VERSION" \
+            --build-number="$BUILD_NUMBER"
+      - name: Package unsigned IPA
         script: |
-          flutter build ipa --release \
-            --build-name=1.2.0 --build-number=3 \
-            --export-options-plist=$HOME/export_options.plist
+          set -e
+          cd "$CM_BUILD_DIR/build/ios/iphoneos"
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R Runner.app Payload/
+          /usr/bin/zip -qry "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa" Payload
+          ls -lh "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa"
     artifacts:
-      - build/app/outputs/flutter-apk/*.apk
-      - build/ios/ipa/*.ipa
-      - build/ios/archive/*.xcarchive
-    publishing:
-      email:
-        recipients:
-          - your@email.com
-        notify:
-          success: true
-          failure: true
+      - build/app/outputs/flutter-apk/app-release.apk
+      - build/ios/Live_Sucpro_unsigned.ipa
+      - build/ios/iphoneos/Runner.app
 
-  # ────────────────────────────────────────────────────────────────
-  # 2) M2: ra IPA KHÔNG cần tài khoản Apple (ký sau bằng Sideloadly/AltStore)
-  # ────────────────────────────────────────────────────────────────
-  live-sucpro-unsigned-ipa:
-    name: Live _Sucpro - IPA không ký (Mac M2)
+  # Android-only test build. No keystore reference is requested.
+  live-sucpro-apk:
+    name: Live Sucpro - Android test APK
+    instance_type: linux_x2
+    max_build_duration: 45
+    environment:
+      flutter: 3.35.5
+      vars:
+        APP_VERSION: "1.2.0"
+        BUILD_NUMBER: "3"
+    cache:
+      cache_paths:
+        - ~/.pub-cache
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Prepare missing Gradle Wrapper
+        script: bash scripts/ensure_gradle_wrapper.sh
+      - name: Build Android test APK
+        script: |
+          flutter build apk --release \
+            --target-platform android-arm,android-arm64 \
+            --build-name="$APP_VERSION" \
+            --build-number="$BUILD_NUMBER"
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk
+
+  # Use this workflow only AFTER uploading the permanent keystore to Codemagic
+  # with the exact reference name "livecast_keystore".
+  live-sucpro-apk-signed:
+    name: Live Sucpro - Android signed release APK
+    instance_type: linux_x2
+    max_build_duration: 45
+    environment:
+      flutter: 3.35.5
+      android_signing:
+        - livecast_keystore
+      vars:
+        APP_VERSION: "1.2.0"
+        BUILD_NUMBER: "3"
+    cache:
+      cache_paths:
+        - ~/.pub-cache
+    scripts:
+      - name: Get Flutter packages
+        script: flutter pub get
+      - name: Prepare missing Gradle Wrapper
+        script: bash scripts/ensure_gradle_wrapper.sh
+      - name: Confirm signing identity
+        script: |
+          test -n "$CM_KEYSTORE_PATH"
+          test -f "$CM_KEYSTORE_PATH"
+          echo "Android release keystore found."
+      - name: Build signed Android APK
+        script: |
+          flutter build apk --release \
+            --target-platform android-arm,android-arm64 \
+            --build-name="$APP_VERSION" \
+            --build-number="$BUILD_NUMBER"
+      - name: Verify APK signature
+        script: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)/apksigner" verify "$APK"
+    artifacts:
+      - build/app/outputs/flutter-apk/app-release.apk
+
+  # iOS build for a free Apple ID: creates an unsigned IPA artifact.
+  # An unsigned IPA cannot be installed directly on a physical iPhone.
+  live-sucpro-ios-unsigned:
+    name: Live Sucpro - iOS unsigned IPA
     instance_type: mac_mini_m2
-    max_build_duration: 60
+    max_build_duration: 90
     environment:
       flutter: 3.35.5
       xcode: latest
       cocoapods: default
+      vars:
+        APP_VERSION: "1.2.0"
+        BUILD_NUMBER: "3"
     cache:
       cache_paths:
         - ~/.pub-cache
         - ~/Library/Caches/CocoaPods
     scripts:
-      - name: Lấy package
+      - name: Get Flutter packages
         script: flutter pub get
-      - name: Build iOS không ký
+      - name: Install iOS CocoaPods
+        script: |
+          cd ios
+          pod install
+          cd ..
+      - name: Build iOS without signing
         script: |
           flutter build ios --release --no-codesign \
-            --build-name=1.2.0 --build-number=3
-      - name: Đóng gói thành .ipa
+            --build-name="$APP_VERSION" \
+            --build-number="$BUILD_NUMBER"
+      - name: Package unsigned IPA
         script: |
-          cd build/ios/iphoneos
+          set -e
+          cd "$CM_BUILD_DIR/build/ios/iphoneos"
+          rm -rf Payload
           mkdir -p Payload
-          cp -r Runner.app Payload/
-          zip -qry Live_Sucpro_unsigned.ipa Payload
-          ls -lh Live_Sucpro_unsigned.ipa
+          cp -R Runner.app Payload/
+          /usr/bin/zip -qry "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa" Payload
     artifacts:
-      - build/ios/iphoneos/Live_Sucpro_unsigned.ipa
-
-  # ────────────────────────────────────────────────────────────────
-  # 3) Linux: chỉ APK (nhanh, rẻ)
-  # ────────────────────────────────────────────────────────────────
-  live-sucpro-apk:
-    name: Live _Sucpro - chỉ APK (Linux)
-    instance_type: linux_x2
-    max_build_duration: 40
-    environment:
-      flutter: 3.35.5
-      android_signing:
-        - livecast_keystore
-    scripts:
-      - name: Lấy package
-        script: flutter pub get
-      - name: Build APK
-        script: |
-          flutter build apk --release \
-            --target-platform android-arm,android-arm64 \
-            --build-name=1.2.0 --build-number=3
-    artifacts:
-      - build/app/outputs/flutter-apk/*.apk
+      - build/ios/Live_Sucpro_unsigned.ipa
+      - build/ios/iphoneos/Runner.app
