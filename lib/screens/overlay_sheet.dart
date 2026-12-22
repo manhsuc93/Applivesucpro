@@ -1,0 +1,351 @@
+import 'package:flutter/material.dart';
+
+import '../core/live_bridge.dart';
+import '../core/live_types.dart';
+
+class OverlaySheet extends StatefulWidget {
+  const OverlaySheet({super.key, required this.overlay});
+
+  final OverlayState overlay;
+
+  @override
+  State<OverlaySheet> createState() => _OverlaySheetState();
+}
+
+class _OverlaySheetState extends State<OverlaySheet> {
+  late final OverlayState _ov = OverlayState.fromJson(widget.overlay.toJson());
+  final LiveBridge _bridge = LiveBridge.instance;
+
+  void _push() {
+    _bridge.applyOverlay(_ov);
+    setState(() {});
+  }
+
+  Future<void> _pick({required bool video, required bool isLogo}) async {
+    final path = await _bridge.pickMedia(video ? 'video' : 'image');
+    if (path == null || path.isEmpty) return;
+    setState(() {
+      if (video) {
+        _ov.videoPath = path;
+        _ov.videoVisible = true;
+      } else if (isLogo) {
+        _ov.logoPath = path;
+        _ov.logoVisible = true;
+      } else {
+        _ov.imagePath = path;
+        _ov.imageVisible = true;
+      }
+    });
+    _push();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      initialChildSize: 0.62,
+      minChildSize: 0.35,
+      maxChildSize: 0.92,
+      builder: (context, scroll) {
+        return Container(
+          decoration: const BoxDecoration(
+            color: Color(0xFF16181D),
+            borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+          ),
+          child: Column(
+            children: [
+              Container(
+                margin: const EdgeInsets.only(top: 8, bottom: 4),
+                width: 38,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Row(
+                children: [
+                  const SizedBox(width: 16),
+                  const Text('Lớp phủ khi live',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(_ov),
+                    child: const Text('XONG', style: TextStyle(fontWeight: FontWeight.w800)),
+                  ),
+                ],
+              ),
+              Expanded(
+                child: ListView(
+                  controller: scroll,
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
+                  children: [
+                    _block(
+                      title: 'Bàn tỉ số',
+                      value: _ov.scoreVisible,
+                      onChanged: (v) {
+                        _ov.scoreVisible = v;
+                        _push();
+                      },
+                      child: Column(
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(child: _teamField('Đội A', _ov.teamA, (v) => _ov.teamA = v)),
+                              const SizedBox(width: 10),
+                              Expanded(child: _teamField('Đội B', _ov.teamB, (v) => _ov.teamB = v)),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                            children: [
+                              _scoreStepper('A', _ov.scoreA, (v) {
+                                _ov.scoreA = v;
+                                _push();
+                              }),
+                              _scoreStepper('B', _ov.scoreB, (v) {
+                                _ov.scoreB = v;
+                                _push();
+                              }),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              const Text('Cỡ', style: TextStyle(fontSize: 12.5)),
+                              Expanded(
+                                child: Slider(
+                                  value: _ov.scoreScale,
+                                  min: 0.5,
+                                  max: 2.5,
+                                  onChanged: (v) {
+                                    _ov.scoreScale = v;
+                                    _push();
+                                  },
+                                ),
+                              ),
+                              Text('${_ov.scoreScale.toStringAsFixed(1)}x',
+                                  style: const TextStyle(fontSize: 12)),
+                            ],
+                          ),
+                          const Text(
+                            'Kéo / chụm 2 ngón trực tiếp trên khung hình để dời và phóng to bàn tỉ số.',
+                            style: TextStyle(fontSize: 11, color: Colors.white54),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _block(
+                      title: 'Chữ chạy (marquee)',
+                      value: _ov.marqueeVisible,
+                      onChanged: (v) {
+                        _ov.marqueeVisible = v;
+                        _push();
+                      },
+                      child: Column(
+                        children: [
+                          TextFormField(
+                            initialValue: _ov.marqueeText,
+                            style: const TextStyle(fontSize: 13.5),
+                            decoration: const InputDecoration(
+                              labelText: 'Nội dung chạy',
+                              border: OutlineInputBorder(),
+                              isDense: true,
+                            ),
+                            onChanged: (v) {
+                              _ov.marqueeText = v;
+                              _push();
+                            },
+                          ),
+                          Row(
+                            children: [
+                              const Text('Tốc độ', style: TextStyle(fontSize: 12.5)),
+                              Expanded(
+                                child: Slider(
+                                  value: _ov.marqueeSpeed.clamp(40, 420),
+                                  min: 40,
+                                  max: 420,
+                                  onChanged: (v) {
+                                    _ov.marqueeSpeed = v;
+                                    _push();
+                                  },
+                                ),
+                              ),
+                              Text('${_ov.marqueeSpeed.round()}',
+                                  style: const TextStyle(fontSize: 12)),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    _block(
+                      title: 'Logo',
+                      value: _ov.logoVisible,
+                      onChanged: (v) {
+                        _ov.logoVisible = v;
+                        _push();
+                      },
+                      child: _mediaRow(
+                        path: _ov.logoPath,
+                        onPick: () => _pick(video: false, isLogo: true),
+                        scale: _ov.logoScale,
+                        onScale: (v) {
+                          _ov.logoScale = v;
+                          _push();
+                        },
+                      ),
+                    ),
+                    _block(
+                      title: 'Ảnh chèn',
+                      value: _ov.imageVisible,
+                      onChanged: (v) {
+                        _ov.imageVisible = v;
+                        _push();
+                      },
+                      child: _mediaRow(
+                        path: _ov.imagePath,
+                        onPick: () => _pick(video: false, isLogo: false),
+                        scale: _ov.imageScale,
+                        onScale: (v) {
+                          _ov.imageScale = v;
+                          _push();
+                        },
+                      ),
+                    ),
+                    _block(
+                      title: 'Video chèn (PiP)',
+                      value: _ov.videoVisible,
+                      onChanged: (v) {
+                        _ov.videoVisible = v;
+                        _push();
+                      },
+                      child: _mediaRow(
+                        path: _ov.videoPath,
+                        onPick: () => _pick(video: true, isLogo: false),
+                        scale: _ov.videoScale,
+                        onScale: (v) {
+                          _ov.videoScale = v;
+                          _push();
+                        },
+                        video: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _block({
+    required String title,
+    required bool value,
+    required ValueChanged<bool> onChanged,
+    required Widget child,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1F232B),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(title,
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+              ),
+              Switch(value: value, onChanged: onChanged),
+            ],
+          ),
+          if (value) child,
+        ],
+      ),
+    );
+  }
+
+  Widget _teamField(String label, String value, ValueChanged<String> onChange) {
+    return TextFormField(
+      initialValue: value,
+      style: const TextStyle(fontSize: 13),
+      decoration: InputDecoration(
+        labelText: label,
+        border: const OutlineInputBorder(),
+        isDense: true,
+      ),
+      onChanged: (v) {
+        onChange(v);
+        _push();
+      },
+    );
+  }
+
+  Widget _scoreStepper(String label, int value, ValueChanged<int> onChange) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+        IconButton(
+          onPressed: () => onChange(value - 1),
+          icon: const Icon(Icons.remove_circle_outline, size: 20),
+        ),
+        Text('$value',
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        IconButton(
+          onPressed: () => onChange(value + 1),
+          icon: const Icon(Icons.add_circle_outline, size: 20),
+        ),
+      ],
+    );
+  }
+
+  Widget _mediaRow({
+    required String? path,
+    required VoidCallback onPick,
+    required double scale,
+    required ValueChanged<double> onScale,
+    bool video = false,
+  }) {
+    final name = path == null || path.isEmpty
+        ? (video ? 'Chưa chọn video' : 'Chưa chọn ảnh')
+        : path.split('/').last;
+    return Column(
+      children: [
+        Row(
+          children: [
+            Icon(video ? Icons.movie_outlined : Icons.image_outlined,
+                size: 16, color: Colors.white54),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: Colors.white70)),
+            ),
+            TextButton(onPressed: onPick, child: const Text('CHỌN')),
+          ],
+        ),
+        Row(
+          children: [
+            const Text('Cỡ', style: TextStyle(fontSize: 12.5)),
+            Expanded(
+              child: Slider(
+                value: scale.clamp(0.2, 3.0),
+                min: 0.2,
+                max: 3.0,
+                onChanged: onScale,
+              ),
+            ),
+            Text('${scale.toStringAsFixed(1)}x', style: const TextStyle(fontSize: 12)),
+          ],
+        ),
+      ],
+    );
+  }
+}

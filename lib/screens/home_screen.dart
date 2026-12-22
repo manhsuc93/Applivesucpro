@@ -1,0 +1,552 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'dart:ui' show FontFeature;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../core/live_bridge.dart';
+import '../core/live_types.dart';
+import 'overlay_sheet.dart';
+import 'settings_page.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  final LiveBridge _bridge = LiveBridge.instance;
+
+  LiveConfig _config = LiveConfig();
+  OverlayState _overlay = OverlayState();
+  LiveStats _stats = LiveStats.empty;
+
+  StreamSubscription<LiveStats>? _statsSub;
+  bool _previewReady = false;
+  bool _micOn = true;
+  bool _editScore = false;
+
+  // Trạng thái kéo/zoom bàn tỉ số (theo toạ độ chuẩn hoá 0..1 của khung hình).
+  double _gestureStartScale = 1;
+  Offset? _gestureStartPos;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _bridge.listen();
+    _statsSub = _bridge.stats.listen((s) {
+      if (!mounted) return;
+      setState(() => _stats = s);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _boot());
+  }
+
+  Future<void> _boot() async {
+    final granted = await _bridge.requestPermissions();
+    await _loadConfig();
+    if (!mounted) return;
+    setState(() {
+      _previewReady = true;
+      _micOn = _config.audioEnabled;
+    });
+    await _bridge.applyOverlay(_overlay);
+    if (granted) {
+      await _bridge.startPreview(_config.source);
+    } else if (mounted) {
+      _toast('Cần quyền camera và micro để bắt đầu');
+    }
+  }
+
+  Future<void> _loadConfig() async {
+    try {
+      final raw = await _bridge.readConfig();
+      if (raw == null || raw.isEmpty) return;
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final cfg = map['config'];
+      final ov = map['overlay'];
+      if (cfg is Map<String, dynamic>) {
+        _config = LiveConfig(
+          streamUrl: cfg['streamUrl'] as String? ?? '',
+          videoBitrate: (cfg['videoBitrate'] as num?)?.toInt() ?? 2500000,
+          audioBitrate: (cfg['audioBitrate'] as num?)?.toInt() ?? 128000,
+          width: (cfg['width'] as num?)?.toInt() ?? 1280,
+          height: (cfg['height'] as num?)?.toInt() ?? 720,
+          fps: (cfg['fps'] as num?)?.toInt() ?? 30,
+          orientation: cfg['orientation'] == 'landscape'
+              ? VideoOrientation.landscape
+              : VideoOrientation.portrait,
+          audioEnabled: cfg['audioEnabled'] as bool? ?? true,
+          autoReconnect: cfg['autoReconnect'] as bool? ?? true,
+          recordLocal: cfg['recordLocal'] as bool? ?? false,
+          source: InputSourceX.fromKey(cfg['source'] as String?),
+          rtmpInPort: (cfg['rtmpInPort'] as num?)?.toInt() ?? 1935,
+        );
+      }
+      if (ov is Map<String, dynamic>) {
+        _overlay = OverlayState.fromJson(ov);
+      }
+    } catch (_) {
+      // file cấu hình hỏng -> dùng mặc định
+    }
+  }
+
+  Future<void> _saveConfig() async {
+    await _bridge.writeConfig(jsonEncode({
+      'config': _config.toJson(),
+      'overlay': _overlay.toJson(),
+    }));
+  }
+
+  @override
+  void dispose() {
+    _statsSub?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused && !_stats.streaming) {
+      _bridge.stopPreview();
+    } else if (state == AppLifecycleState.resumed) {
+      _bridge.startPreview(_config.source);
+    }
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(
+        content: Text(msg),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 3),
+      ));
+  }
+
+  Future<void> _toggleStream() async {
+    if (_stats.streaming) {
+      await _bridge.stopStream();
+      if (_config.recordLocal) await _bridge.stopRecording();
+      setState(() {});
+      return;
+    }
+    if (_config.streamUrl.trim().isEmpty) {
+      _toast('Chưa có địa chỉ RTMP — mở ⚙ để nhập');
+      await _openSettings();
+      return;
+    }
+    if (_config.source == InputSource.rtmpIn && !_stats.serverRunning) {
+      final ok = await _bridge.startServer(_config.rtmpInPort);
+      if (!ok) {
+        _toast('Không mở được cổng ${_config.rtmpInPort} để nhận luồng');
+        return;
+      }
+    }
+    await _bridge.applyOverlay(_overlay);
+    final ok = await _bridge.startStream(_config);
+    if (ok && _config.recordLocal) await _bridge.startRecording();
+    if (!mounted) return;
+    setState(() {});
+    if (!ok) _toast('Không kết nối được máy chủ RTMP — kiểm tra lại địa chỉ / mạng');
+  }
+
+  Future<void> _openSettings() async {
+    final updated = await Navigator.of(context).push<LiveConfig>(
+      MaterialPageRoute(builder: (_) => SettingsPage(config: _config)),
+    );
+    if (updated != null) {
+      final sourceChanged = updated.source != _config.source;
+      setState(() => _config = updated);
+      await _saveConfig();
+      if (sourceChanged) {
+        if (_stats.streaming) await _bridge.stopStream();
+        await _bridge.stopPreview();
+        await _bridge.startPreview(_config.source);
+      }
+    } else {
+      // Có thể người dùng đã bật/tắt server RTMP trong trang cài đặt.
+      await _refreshServerState();
+    }
+  }
+
+  Future<void> _refreshServerState() async {
+    // Native tự phát sự kiện state; chỉ cần dựng lại UI.
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openOverlaySheet() async {
+    setState(() => _editScore = true);
+    final updated = await showModalBottomSheet<OverlayState>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => OverlaySheet(overlay: _overlay),
+    );
+    if (updated != null) {
+      setState(() => _overlay = updated);
+      await _bridge.applyOverlay(_overlay);
+      await _saveConfig();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final live = _stats.streaming;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          Positioned.fill(child: _preview()),
+          Positioned.fill(child: _scoreGestureLayer()),
+          SafeArea(
+            minimum: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            child: Column(
+              children: [
+                _topBar(live),
+                const Spacer(),
+                _bottomBar(live),
+              ],
+            ),
+          ),
+          if (_stats.error != null && _stats.error!.isNotEmpty)
+            Positioned(
+              left: 12,
+              right: 12,
+              top: 76,
+              child: _errorBanner(_stats.error!),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _preview() {
+    if (!_previewReady) {
+      return const ColoredBox(color: Colors.black);
+    }
+    if (Platform.isAndroid) {
+      return AndroidView(
+        viewType: 'livecast/view',
+        creationParams: const <String, dynamic>{'inline': true},
+        creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: (id) => _bridge.initialize(id),
+      );
+    }
+    if (Platform.isIOS) {
+      return UiKitView(
+        viewType: 'livecast/view',
+        creationParams: const <String, dynamic>{'inline': true},
+        creationParamsCodec: const StandardMessageCodec(),
+        onPlatformViewCreated: (id) => _bridge.initialize(id),
+      );
+    }
+    return const Center(
+      child: Text('Nền tảng này chưa được hỗ trợ', style: TextStyle(color: Colors.white70)),
+    );
+  }
+
+  Widget _scoreGestureLayer() {
+    if (!_editScore || !_overlay.scoreVisible) return const SizedBox.shrink();
+    return LayoutBuilder(builder: (context, box) {
+      return GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onScaleStart: (d) {
+          _gestureStartScale = _overlay.scoreScale;
+          _gestureStartPos = Offset(_overlay.scoreX, _overlay.scoreY);
+        },
+        onScaleUpdate: (d) {
+          final start = _gestureStartPos ?? Offset(_overlay.scoreX, _overlay.scoreY);
+          setState(() {
+            _overlay.scoreScale = (_gestureStartScale * d.scale).clamp(0.4, 3.5);
+            if (d.pointerCount >= 1) {
+              final nx = start.dx + d.focalPointDelta.dx / box.maxWidth;
+              final ny = start.dy + d.focalPointDelta.dy / box.maxHeight;
+              _overlay.scoreX = nx.clamp(0.0, 1.0);
+              _overlay.scoreY = ny.clamp(0.0, 1.0);
+              _gestureStartPos = Offset(_overlay.scoreX, _overlay.scoreY);
+            }
+          });
+          _bridge.applyOverlay(_overlay);
+        },
+      );
+    });
+  }
+
+  Widget _topBar(bool live) {
+    final statusColor = live ? const Color(0xFFE53935) : const Color(0xFF6B7280);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 7),
+          Text(
+            live ? 'ĐANG LIVE' : 'Sẵn sàng',
+            style: TextStyle(
+              color: live ? const Color(0xFFFF6E6A) : Colors.white70,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.2,
+            ),
+          ),
+          if (live) ...[
+            const SizedBox(width: 10),
+            Text('${_stats.bitrateKbps} kbps',
+                style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+            const SizedBox(width: 8),
+            Text(formatDuration(_stats.seconds),
+                style: const TextStyle(
+                    color: Colors.white, fontSize: 11.5, fontFeatures: [FontFeature.tabularFigures()])),
+          ],
+          const Spacer(),
+          _sourceChip(),
+          const SizedBox(width: 6),
+          _iconBtn(Icons.tune, () => _openSettings(), tooltip: 'Cài đặt'),
+          _iconBtn(Icons.close, _confirmExit, tooltip: 'Thoát'),
+        ],
+      ),
+    );
+  }
+
+  Widget _sourceChip() {
+    final label = _config.source.label;
+    final color = switch (_config.source) {
+      InputSource.cam => const Color(0xFF3B82F6),
+      InputSource.hdmi => const Color(0xFF8B5CF6),
+      InputSource.rtmpIn => const Color(0xFF10B981),
+    };
+    return InkWell(
+      borderRadius: BorderRadius.circular(20),
+      onTap: _cycleSource,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.20),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: color.withValues(alpha: 0.55)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              switch (_config.source) {
+                InputSource.cam => Icons.photo_camera_outlined,
+                InputSource.hdmi => Icons.usb,
+                InputSource.rtmpIn => Icons.download_outlined,
+              },
+              size: 13,
+              color: color,
+            ),
+            const SizedBox(width: 4),
+            Text(label,
+                style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
+            if (_config.source == InputSource.rtmpIn && _stats.serverRunning)
+              Padding(
+                padding: const EdgeInsets.only(left: 4),
+                child: Text('·${_stats.serverClients}',
+                    style: TextStyle(color: color, fontSize: 10.5)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _iconBtn(IconData icon, VoidCallback onTap, {String? tooltip}) {
+    return IconButton(
+      onPressed: onTap,
+      tooltip: tooltip,
+      iconSize: 20,
+      visualDensity: VisualDensity.compact,
+      color: Colors.white,
+      icon: Icon(icon),
+    );
+  }
+
+  Widget _bottomBar(bool live) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          _roundBtn(
+            icon: Icons.cameraswitch_outlined,
+            label: 'Đổi',
+            onTap: _config.source == InputSource.cam
+                ? () => _bridge.switchCamera()
+                : () => _toast('Chỉ dùng cho camera trong máy'),
+          ),
+          _roundBtn(
+            icon: _micOn ? Icons.mic : Icons.mic_off,
+            label: _micOn ? 'Mic' : 'Tắt',
+            active: _micOn,
+            onTap: () async {
+              setState(() => _micOn = !_micOn);
+              await _bridge.setMic(_micOn);
+            },
+          ),
+          _liveBtn(live),
+          _roundBtn(
+            icon: Icons.layers_outlined,
+            label: 'Lớp',
+            active: _overlay.scoreVisible || _overlay.marqueeVisible || _overlay.logoVisible,
+            onTap: _openOverlaySheet,
+          ),
+          _roundBtn(
+            icon: _stats.recording ? Icons.fiber_manual_record : Icons.fiber_manual_record_outlined,
+            label: 'Ghi',
+            active: _stats.recording,
+            activeColor: const Color(0xFFEF4444),
+            onTap: () async {
+              if (_stats.recording) {
+                await _bridge.stopRecording();
+              } else {
+                final ok = await _bridge.startRecording();
+                if (!ok) _toast('Không ghi được — thiếu quyền hoặc bộ nhớ');
+              }
+              setState(() {});
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _roundBtn({
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool active = false,
+    Color activeColor = const Color(0xFF3B82F6),
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 22, color: active ? activeColor : Colors.white),
+            const SizedBox(height: 3),
+            Text(label, style: TextStyle(fontSize: 10, color: active ? activeColor : Colors.white70)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _liveBtn(bool live) {
+    return GestureDetector(
+      onTap: _toggleStream,
+      child: Container(
+        width: 74,
+        height: 46,
+        decoration: BoxDecoration(
+          color: live ? const Color(0xFFB71C1C) : const Color(0xFFE53935),
+          borderRadius: BorderRadius.circular(23),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0xFFE53935).withValues(alpha: 0.45),
+              blurRadius: 14,
+              spreadRadius: 1,
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(live ? Icons.stop_rounded : Icons.podcasts,
+                color: Colors.white, size: 20),
+            const SizedBox(width: 4),
+            Text(live ? 'STOP' : 'LIVE',
+                style: const TextStyle(
+                    color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12.5)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _errorBanner(String msg) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF7F1D1D).withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.warning_amber_rounded, size: 16, color: Colors.white),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(msg,
+                style: const TextStyle(color: Colors.white, fontSize: 11.5),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _cycleSource() async {
+    if (_stats.streaming) {
+      _toast('Dừng live trước khi đổi nguồn hình');
+      return;
+    }
+    final order = InputSource.values;
+    final next = order[(order.indexOf(_config.source) + 1) % order.length];
+    setState(() => _config.source = next);
+    await _saveConfig();
+    if (next == InputSource.rtmpIn) {
+      final ok = await _bridge.startServer(_config.rtmpInPort);
+      _toast(ok
+          ? 'Đang nhận luồng tại rtmp://<IP-máy-này>:${_config.rtmpInPort}/live'
+          : 'Không mở được cổng ${_config.rtmpInPort}');
+    } else {
+      await _bridge.stopServer();
+    }
+    await _bridge.stopPreview();
+    await _bridge.startPreview(next);
+  }
+
+  Future<void> _confirmExit() async {
+    if (_stats.streaming) {
+      final leave = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Đang live'),
+          content: const Text('Dừng live và thoát?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Ở lại')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Dừng & thoát')),
+          ],
+        ),
+      );
+      if (leave != true) return;
+    }
+    await _bridge.stopStream();
+    await _bridge.stopServer();
+    await _bridge.stopPreview();
+    if (mounted) SystemNavigator.pop();
+  }
+}
