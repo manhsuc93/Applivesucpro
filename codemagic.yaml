@@ -1,6 +1,4 @@
 workflows:
-  # Recommended first build: APK for testing + unsigned iOS IPA.
-  # This workflow does not require an Android keystore or paid Apple Developer account.
   live-sucpro-both-test:
     name: Live Sucpro - Android APK + iOS unsigned IPA
     instance_type: mac_mini_m2
@@ -10,56 +8,52 @@ workflows:
       xcode: latest
       cocoapods: default
       vars:
-        APP_VERSION: "1.2.0"
-        BUILD_NUMBER: "3"
+        APP_VERSION: 1.2.0
+        BUILD_NUMBER: '3'
     cache:
       cache_paths:
-        - ~/.pub-cache
-        - ~/Library/Caches/CocoaPods
+      - ~/.pub-cache
+      - ~/Library/Caches/CocoaPods
     scripts:
-      - name: Check toolchain
-        script: |
-          flutter --version
-          dart --version
-          xcodebuild -version
-      - name: Validate repository layout
-        script: bash scripts/check_project_layout.sh
-      - name: Get Flutter packages
-        script: |
-          flutter pub get
-      - name: Prepare missing Gradle Wrapper
-        script: bash scripts/ensure_gradle_wrapper.sh
-      - name: Build Android test APK
-        script: |
-          flutter build apk --release \
-            --target-platform android-arm,android-arm64 \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-      - name: Install iOS CocoaPods
-        script: |
-          cd ios
-          pod install
-          cd ..
-      - name: Build iOS without code signing
-        script: |
-          flutter build ios --release --no-codesign \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-      - name: Package unsigned IPA
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR/build/ios/iphoneos"
-          rm -rf Payload
-          mkdir -p Payload
-          cp -R Runner.app Payload/
-          /usr/bin/zip -qry "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa" Payload
-          ls -lh "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa"
-    artifacts:
-      - build/app/outputs/flutter-apk/app-release.apk
-      - build/ios/Live_Sucpro_unsigned.ipa
-      - build/ios/iphoneos/Runner.app
+    - name: Check toolchain
+      script: 'flutter --version
 
-  # Android-only test build. No keystore reference is requested.
+        dart --version
+
+        xcodebuild -version
+
+        '
+    - name: Validate repository layout
+      script: bash scripts/check_project_layout.sh
+    - name: Get Flutter packages
+      script: 'flutter pub get
+
+        '
+    - name: Prepare missing Gradle Wrapper
+      script: bash scripts/ensure_gradle_wrapper.sh
+    - name: Build Android test APK
+      script: "flutter build apk --release \\\n  --target-platform android-arm,android-arm64 \\\n  --build-name=\"\
+        $APP_VERSION\" \\\n  --build-number=\"$BUILD_NUMBER\"\n\n          cp build/app/outputs/flutter-apk/app-release.apk\
+        \ build/app/outputs/flutter-apk/Live_Sucpro_test.apk"
+    - name: Install iOS CocoaPods
+      script: 'cd ios
+
+        pod install
+
+        cd ..
+
+        '
+    - name: Build iOS without code signing
+      script: "flutter build ios --release --no-codesign \\\n  --build-name=\"$APP_VERSION\" \\\n  --build-number=\"\
+        $BUILD_NUMBER\"\n"
+    - name: Package unsigned IPA
+      script: "set -e\ncd \"$CM_BUILD_DIR/build/ios/iphoneos\"\nrm -rf Payload\nmkdir -p Payload\ncp -R Runner.app\
+        \ Payload/\n/usr/bin/zip -qry \"$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa\" Payload\nls -lh \"$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa\"\
+        \n\n          test -s \"$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa\""
+    artifacts:
+    - build/app/outputs/flutter-apk/Live_Sucpro_test.apk
+    - build/ios/Live_Sucpro_unsigned.ipa
+    - build/ios/iphoneos/Runner.app
   live-sucpro-apk:
     name: Live Sucpro - Android test APK
     instance_type: linux_x2
@@ -67,29 +61,24 @@ workflows:
     environment:
       flutter: 3.35.5
       vars:
-        APP_VERSION: "1.2.0"
-        BUILD_NUMBER: "3"
+        APP_VERSION: 1.2.0
+        BUILD_NUMBER: '3'
     cache:
       cache_paths:
-        - ~/.pub-cache
+      - ~/.pub-cache
     scripts:
-      - name: Validate repository layout
-        script: bash scripts/check_project_layout.sh
-      - name: Get Flutter packages
-        script: flutter pub get
-      - name: Prepare missing Gradle Wrapper
-        script: bash scripts/ensure_gradle_wrapper.sh
-      - name: Build Android test APK
-        script: |
-          flutter build apk --release \
-            --target-platform android-arm,android-arm64 \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
+    - name: Validate repository layout
+      script: bash scripts/check_project_layout.sh
+    - name: Get Flutter packages
+      script: flutter pub get
+    - name: Prepare missing Gradle Wrapper
+      script: bash scripts/ensure_gradle_wrapper.sh
+    - name: Build Android test APK
+      script: "flutter build apk --release \\\n  --target-platform android-arm,android-arm64 \\\n  --build-name=\"\
+        $APP_VERSION\" \\\n  --build-number=\"$BUILD_NUMBER\"\n\n          cp build/app/outputs/flutter-apk/app-release.apk\
+        \ build/app/outputs/flutter-apk/Live_Sucpro_test.apk"
     artifacts:
-      - build/app/outputs/flutter-apk/app-release.apk
-
-  # Use this workflow only AFTER uploading the permanent keystore to Codemagic
-  # with the exact reference name "livecast_keystore".
+    - build/app/outputs/flutter-apk/Live_Sucpro_test.apk
   live-sucpro-apk-signed:
     name: Live Sucpro - Android signed release APK
     instance_type: linux_x2
@@ -97,41 +86,42 @@ workflows:
     environment:
       flutter: 3.35.5
       android_signing:
-        - livecast_keystore
+      - livecast_keystore
       vars:
-        APP_VERSION: "1.2.0"
-        BUILD_NUMBER: "3"
+        APP_VERSION: 1.2.0
+        BUILD_NUMBER: '3'
     cache:
       cache_paths:
-        - ~/.pub-cache
+      - ~/.pub-cache
     scripts:
-      - name: Validate repository layout
-        script: bash scripts/check_project_layout.sh
-      - name: Get Flutter packages
-        script: flutter pub get
-      - name: Prepare missing Gradle Wrapper
-        script: bash scripts/ensure_gradle_wrapper.sh
-      - name: Confirm signing identity
-        script: |
-          test -n "$CM_KEYSTORE_PATH"
-          test -f "$CM_KEYSTORE_PATH"
-          echo "Android release keystore found."
-      - name: Build signed Android APK
-        script: |
-          flutter build apk --release \
-            --target-platform android-arm,android-arm64 \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-      - name: Verify APK signature
-        script: |
-          APK="build/app/outputs/flutter-apk/app-release.apk"
-          test -f "$APK"
-          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)/apksigner" verify "$APK"
-    artifacts:
-      - build/app/outputs/flutter-apk/app-release.apk
+    - name: Validate repository layout
+      script: bash scripts/check_project_layout.sh
+    - name: Get Flutter packages
+      script: flutter pub get
+    - name: Prepare missing Gradle Wrapper
+      script: bash scripts/ensure_gradle_wrapper.sh
+    - name: Confirm signing identity
+      script: 'test -n "$CM_KEYSTORE_PATH"
 
-  # iOS build for a free Apple ID: creates an unsigned IPA artifact.
-  # An unsigned IPA cannot be installed directly on a physical iPhone.
+        test -f "$CM_KEYSTORE_PATH"
+
+        echo "Android release keystore found."
+
+        '
+    - name: Build signed Android APK
+      script: "flutter build apk --release \\\n  --target-platform android-arm,android-arm64 \\\n  --build-name=\"\
+        $APP_VERSION\" \\\n  --build-number=\"$BUILD_NUMBER\"\n\n          cp build/app/outputs/flutter-apk/app-release.apk\
+        \ build/app/outputs/flutter-apk/Live_Sucpro_signed.apk"
+    - name: Verify APK signature
+      script: 'APK="build/app/outputs/flutter-apk/app-release.apk"
+
+        test -f "$APK"
+
+        "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)/apksigner" verify "$APK"
+
+        '
+    artifacts:
+    - build/app/outputs/flutter-apk/Live_Sucpro_signed.apk
   live-sucpro-ios-unsigned:
     name: Live Sucpro - iOS unsigned IPA
     instance_type: mac_mini_m2
@@ -141,35 +131,32 @@ workflows:
       xcode: latest
       cocoapods: default
       vars:
-        APP_VERSION: "1.2.0"
-        BUILD_NUMBER: "3"
+        APP_VERSION: 1.2.0
+        BUILD_NUMBER: '3'
     cache:
       cache_paths:
-        - ~/.pub-cache
-        - ~/Library/Caches/CocoaPods
+      - ~/.pub-cache
+      - ~/Library/Caches/CocoaPods
     scripts:
-      - name: Validate repository layout
-        script: bash scripts/check_project_layout.sh
-      - name: Get Flutter packages
-        script: flutter pub get
-      - name: Install iOS CocoaPods
-        script: |
-          cd ios
-          pod install
-          cd ..
-      - name: Build iOS without signing
-        script: |
-          flutter build ios --release --no-codesign \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-      - name: Package unsigned IPA
-        script: |
-          set -e
-          cd "$CM_BUILD_DIR/build/ios/iphoneos"
-          rm -rf Payload
-          mkdir -p Payload
-          cp -R Runner.app Payload/
-          /usr/bin/zip -qry "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa" Payload
+    - name: Validate repository layout
+      script: bash scripts/check_project_layout.sh
+    - name: Get Flutter packages
+      script: flutter pub get
+    - name: Install iOS CocoaPods
+      script: 'cd ios
+
+        pod install
+
+        cd ..
+
+        '
+    - name: Build iOS without signing
+      script: "flutter build ios --release --no-codesign \\\n  --build-name=\"$APP_VERSION\" \\\n  --build-number=\"\
+        $BUILD_NUMBER\"\n"
+    - name: Package unsigned IPA
+      script: "set -e\ncd \"$CM_BUILD_DIR/build/ios/iphoneos\"\nrm -rf Payload\nmkdir -p Payload\ncp -R Runner.app\
+        \ Payload/\n/usr/bin/zip -qry \"$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa\" Payload\n\n         \
+        \ test -s \"$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa\""
     artifacts:
-      - build/ios/Live_Sucpro_unsigned.ipa
-      - build/ios/iphoneos/Runner.app
+    - build/ios/Live_Sucpro_unsigned.ipa
+    - build/ios/iphoneos/Runner.app
