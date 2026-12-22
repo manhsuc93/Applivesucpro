@@ -1,3 +1,9 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
 def localProperties = new Properties()
 def localPropertiesFile = rootProject.file('local.properties')
 if (localPropertiesFile.exists()) {
@@ -8,28 +14,18 @@ if (localPropertiesFile.exists()) {
 
 def keystoreProperties = new Properties()
 def keystorePropertiesFile = rootProject.file('key.properties')
-def hasReleaseKeystore = keystorePropertiesFile.exists()
-if (hasReleaseKeystore) {
+if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.withReader('UTF-8') { reader ->
         keystoreProperties.load(reader)
     }
 }
 
-def flutterVersionCode = localProperties.getProperty('flutter.versionCode')
-if (flutterVersionCode == null) {
-    flutterVersionCode = '3'
-}
+def flutterVersionCode = localProperties.getProperty('flutter.versionCode') ?: '3'
+def flutterVersionName = localProperties.getProperty('flutter.versionName') ?: '1.2.0'
 
-def flutterVersionName = localProperties.getProperty('flutter.versionName')
-if (flutterVersionName == null) {
-    flutterVersionName = '1.2.0'
-}
-
-plugins {
-    id "com.android.application"
-    id "kotlin-android"
-    id "dev.flutter.flutter-gradle-plugin"
-}
+def cmKeystorePath = System.getenv('CM_KEYSTORE_PATH')
+def hasCodemagicKeystore = cmKeystorePath != null && !cmKeystorePath.trim().isEmpty()
+def hasLocalKeystore = keystorePropertiesFile.exists()
 
 android {
     namespace "com.zaka.livecast"
@@ -62,7 +58,12 @@ android {
 
     signingConfigs {
         release {
-            if (hasReleaseKeystore) {
+            if (hasCodemagicKeystore) {
+                storeFile file(cmKeystorePath)
+                storePassword System.getenv('CM_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('CM_KEY_ALIAS')
+                keyPassword System.getenv('CM_KEY_PASSWORD')
+            } else if (hasLocalKeystore) {
                 keyAlias keystoreProperties['keyAlias']
                 keyPassword keystoreProperties['keyPassword']
                 storeFile file(keystoreProperties['storeFile'])
@@ -73,7 +74,10 @@ android {
 
     buildTypes {
         release {
-            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            // If no private release keystore is configured, use the debug key
+            // so a test APK can still be produced. Upload a permanent keystore
+            // before publishing or updating an existing production app.
+            signingConfig hasCodemagicKeystore || hasLocalKeystore ? signingConfigs.release : signingConfigs.debug
             minifyEnabled false
             shrinkResources false
         }
