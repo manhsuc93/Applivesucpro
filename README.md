@@ -1,54 +1,39 @@
-# Live _Sucpro — LiveCast Pro
+# Live Sucpro – Codemagic build
 
-Ứng dụng Flutter livestream. Package Android và Bundle ID iOS: `com.zaka.livecast`.
-Phiên bản hiện tại: `1.2.0+3`.
+Flutter app with native Android/iOS live-streaming code.
 
-## Build trên Codemagic
+## Repository layout
 
-Đưa **toàn bộ nội dung bên trong thư mục `livecast_sucpro`** lên thư mục gốc (root) của repository GitHub. File `codemagic.yaml` phải nằm ngay ở root.
+Keep these items directly at the GitHub repository root:
 
-### Workflow nên chạy lần đầu
+- `android/`
+- `ios/`
+- `lib/`
+- `scripts/`
+- `pubspec.yaml`
+- `codemagic.yaml`
 
-Chọn `live-sucpro-both-test`:
+Do not upload an extra enclosing `Applivesucpro-main/` folder.
 
-- Build APK Android để thử nghiệm (dùng debug signing nếu chưa có keystore).
-- Build iOS và đóng gói IPA chưa ký.
-- Không tham chiếu `livecast_keystore`, vì vậy không còn lỗi thiếu keystore trong workflow này.
+## Codemagic workflows
 
-### Các workflow còn lại
-
-- `live-sucpro-apk`: chỉ build APK thử nghiệm, không yêu cầu keystore.
-- `live-sucpro-apk-signed`: chỉ dùng sau khi đã upload keystore lên Codemagic với Reference name chính xác là `livecast_keystore`.
-- `live-sucpro-ios-unsigned`: chỉ build IPA chưa ký.
+- `live-sucpro-both-test`: builds a debug-signed Android release APK and an **unsigned** iOS IPA on a macOS M2 build machine.
+- `live-sucpro-apk`: builds the Android test APK on Linux.
+- `live-sucpro-apk-signed`: builds an Android APK signed with the Codemagic Android keystore reference `livecast_keystore`. Upload your own permanent keystore before selecting this workflow.
+- `live-sucpro-ios-unsigned`: builds an unsigned iOS IPA. It cannot be installed directly on a physical iPhone.
 
 ## Android signing
 
-APK từ workflow thử nghiệm có thể cài để kiểm tra, nhưng đang dùng debug signing. Không dùng debug key để phát hành lâu dài hoặc cập nhật bản đã phát hành bằng một khóa khác.
+The first test APK uses the Android debug key when no permanent keystore is configured. For future production updates, upload the original permanent keystore to Codemagic as `livecast_keystore`. Do not generate a replacement if an existing published app must be updated with the same signing identity.
 
-Muốn có APK release ký ổn định:
-1. Tạo hoặc dùng lại keystore Android mà bạn sở hữu.
-2. Giữ một bản sao an toàn của keystore và mật khẩu.
-3. Upload keystore trong Codemagic → Team settings → Code signing identities → Android keystores.
-4. Đặt Reference name là `livecast_keystore`.
-5. Chạy workflow `live-sucpro-apk-signed`.
+## iOS signing
 
-Không đưa keystore, mật khẩu hoặc `key.properties` vào repository công khai.
+An unsigned IPA is only a build artifact; it is not installable directly on an iPhone. Installing on a physical iPhone requires a valid Apple development signing identity and provisioning profile. A free Apple ID can be used for limited personal development through Xcode, but does not provide normal distribution signing or TestFlight.
 
-## iOS và Apple ID miễn phí
+## Gradle Wrapper
 
-Workflow iOS hiện tạo **IPA chưa ký**. Đây là gói build để lưu trữ/xử lý ký tiếp, không thể cài trực tiếp lên iPhone.
+The source archive does not need to contain a prebuilt Gradle Wrapper JAR. Each Codemagic workflow runs `scripts/ensure_gradle_wrapper.sh` before Flutter invokes Gradle. The script checks that the repository has `android/`, writes the machine-specific `android/local.properties`, then uses installed Gradle or downloads Gradle 8.12 to generate the wrapper.
 
-Để cài trên iPhone thật, ứng dụng cần được ký bằng chứng chỉ và provisioning profile hợp lệ. Apple Developer Program trả phí là yêu cầu cho quy trình ký/phân phối tiêu chuẩn của Codemagic (ví dụ Ad Hoc, TestFlight hoặc App Store). Apple ID miễn phí không biến IPA chưa ký thành IPA cài trực tiếp được; giới hạn Personal Team cần được xử lý riêng qua Xcode trên máy Mac và việc ký thử nghiệm có thời hạn.
+## Build
 
-## Những chỉnh sửa trong bản này
-
-- Bỏ tham chiếu keystore bắt buộc khỏi workflow build thử nghiệm.
-- Sửa thứ tự khai báo `plugins` trong `android/app/build.gradle`.
-- Thêm `scripts/ensure_gradle_wrapper.sh` để tạo Gradle Wrapper 8.12 trên máy Codemagic khi source ZIP bị thiếu `gradlew` và `gradle-wrapper.jar`.
-- Gradle tự chọn debug signing nếu chưa có release keystore; tự dùng biến `CM_KEYSTORE_*` khi workflow ký Android được bật.
-- Bỏ yêu cầu ký Ad Hoc và App Store Connect API key khỏi workflow iOS thử nghiệm.
-- Nâng iOS Deployment Target từ 12.0 lên 13.0 để phù hợp Flutter 3.35.5.
-
-## Lưu ý kiểm thử
-
-Tôi đã kiểm tra cấu trúc file và tính hợp lệ cú pháp YAML. Môi trường hiện tại không có Flutter SDK, Android SDK hoặc Xcode, vì vậy chưa thể chạy build thực tế. Nếu Codemagic báo lỗi tiếp theo, gửi toàn bộ log build (đặc biệt phần đầu tiên có `[!]`, `FAILURE` hoặc `error:`) để xác định lỗi compile/native cụ thể.
+In Codemagic, connect the GitHub repository, select the workflow, and start a build. For the first run, choose `live-sucpro-both-test` if you want both Android and iOS build artifacts.

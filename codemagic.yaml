@@ -22,6 +22,8 @@ workflows:
           flutter --version
           dart --version
           xcodebuild -version
+      - name: Validate repository layout
+        script: bash scripts/check_project_layout.sh
       - name: Get Flutter packages
         script: |
           flutter pub get
@@ -71,6 +73,8 @@ workflows:
       cache_paths:
         - ~/.pub-cache
     scripts:
+      - name: Validate repository layout
+        script: bash scripts/check_project_layout.sh
       - name: Get Flutter packages
         script: flutter pub get
       - name: Prepare missing Gradle Wrapper
@@ -101,6 +105,8 @@ workflows:
       cache_paths:
         - ~/.pub-cache
     scripts:
+      - name: Validate repository layout
+        script: bash scripts/check_project_layout.sh
       - name: Get Flutter packages
         script: flutter pub get
       - name: Prepare missing Gradle Wrapper
@@ -142,6 +148,8 @@ workflows:
         - ~/.pub-cache
         - ~/Library/Caches/CocoaPods
     scripts:
+      - name: Validate repository layout
+        script: bash scripts/check_project_layout.sh
       - name: Get Flutter packages
         script: flutter pub get
       - name: Install iOS CocoaPods
