@@ -15,11 +15,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
-/**
- * Bộ compose OpenGL ES 2.0: 1-2 nguồn hình (camera / luồng RTMP vào / video PiP)
- * + layer overlay (bàn tỉ số, chữ chạy, logo, ảnh) -> xuất đồng thời ra
- * Surface của preview và Surface của encoder.
- */
 class GlCompositor {
     private var display: EGLDisplay = EGL14.EGL_NO_DISPLAY
     private var context: EGLContext = EGL14.EGL_NO_CONTEXT
@@ -50,9 +45,11 @@ class GlCompositor {
     private var cameraTexture: SurfaceTexture? = null
     private var ingestTexture: SurfaceTexture? = null
     private var pipTexture: SurfaceTexture? = null
+    private var cachedIngestSurface: Surface? = null
+    private var cachedPipSurface: Surface? = null
 
-    private var overlayBitmap: Bitmap? = null
-    private var overlayDirty = true
+    @Volatile private var overlayBitmap: Bitmap? = null
+    @Volatile private var overlayDirty = true
     private var overlayW = 0
     private var overlayH = 0
 
@@ -74,7 +71,7 @@ class GlCompositor {
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(quad); position(0) }
 
     fun attachEncoderSurface(surface: Surface, w: Int, h: Int): Boolean {
-        if (!ready) return false
+        if (!ready || !surface.isValid) return false
         if (encoderSurface != EGL14.EGL_NO_SURFACE) {
             EGL14.eglDestroySurface(display, encoderSurface)
             encoderSurface = EGL14.EGL_NO_SURFACE
@@ -88,15 +85,17 @@ class GlCompositor {
     fun detachEncoderSurface() {
         if (!ready) return
         if (encoderSurface != EGL14.EGL_NO_SURFACE) {
-            try { EGL14.eglDestroySurface(display, encoderSurface) } catch (_: Exception) {}
+            runCatching { EGL14.eglDestroySurface(display, encoderSurface) }
             encoderSurface = EGL14.EGL_NO_SURFACE
         }
     }
 
     fun init(preview: Surface, encoder: Surface?, srcWidth: Int, srcHeight: Int): Boolean {
-        srcW = srcWidth
-        srcH = srcHeight
+        if (!preview.isValid) return false
+        srcW = if (srcWidth > 0) srcWidth else 1280
+        srcH = if (srcHeight > 0) srcHeight else 720
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (display == EGL14.EGL_NO_DISPLAY) return false
         val version = IntArray(2)
         if (!EGL14.eglInitialize(display, version, 0, version, 1)) return false
         val attrs = intArrayOf(
@@ -112,26 +111,42 @@ class GlCompositor {
         config = configs[0]
         val ctxAttrs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
         context = EGL14.eglCreateContext(display, config, EGL14.EGL_NO_CONTEXT, ctxAttrs, 0)
-        previewSurface = EGL14.eglCreateWindowSurface(display, config, preview, intArrayOf(EGL14.EGL_NONE), 0)
-        if (previewSurface == EGL14.EGL_NO_SURFACE) return false
-        if (encoder != null) {
-            encoderSurface = EGL14.eglCreateWindowSurface(display, config, encoder, intArrayOf(EGL14.EGL_NONE), 0)
-            encW = srcWidth
-            encH = srcHeight
+        if (context == EGL14.EGL_NO_CONTEXT) {
+            release()
+            return false
         }
-        makeCurrent(previewSurface)
-        buildPrograms()
+        previewSurface = EGL14.eglCreateWindowSurface(display, config, preview, intArrayOf(EGL14.EGL_NONE), 0)
+        if (previewSurface == EGL14.EGL_NO_SURFACE) {
+            release()
+            return false
+        }
+        if (encoder != null && encoder.isValid) {
+            encoderSurface = EGL14.eglCreateWindowSurface(display, config, encoder, intArrayOf(EGL14.EGL_NONE), 0)
+            encW = srcW
+            encH = srcH
+        }
+        if (!makeCurrent(previewSurface)) {
+            release()
+            return false
+        }
+        if (!buildPrograms()) {
+            release()
+            return false
+        }
         createTextures()
         Matrix.setIdentityM(identity, 0)
         ready = true
         return true
     }
 
-    private fun makeCurrent(surface: EGLSurface) {
-        EGL14.eglMakeCurrent(display, surface, surface, context)
+    private fun makeCurrent(surface: EGLSurface): Boolean {
+        if (display == EGL14.EGL_NO_DISPLAY || context == EGL14.EGL_NO_CONTEXT || surface == EGL14.EGL_NO_SURFACE) {
+            return false
+        }
+        return EGL14.eglMakeCurrent(display, surface, surface, context)
     }
 
-    private fun buildPrograms() {
+    private fun buildPrograms(): Boolean {
         val oesVs = """
             uniform mat4 uTexMatrix;
             attribute vec4 aPos;
@@ -150,6 +165,7 @@ class GlCompositor {
             void main() { gl_FragColor = texture2D(sTex, vTex); }
         """.trimIndent()
         oesProgram = link(oesVs, oesFs)
+        if (oesProgram == 0) return false
         aPosOes = GLES20.glGetAttribLocation(oesProgram, "aPos")
         aTexOes = GLES20.glGetAttribLocation(oesProgram, "aTex")
         uMatrixOes = GLES20.glGetUniformLocation(oesProgram, "uTexMatrix")
@@ -168,25 +184,52 @@ class GlCompositor {
             void main() { gl_FragColor = texture2D(sTex, vTex); }
         """.trimIndent()
         tex2dProgram = link(v2, f2)
+        if (tex2dProgram == 0) return false
         aPos2d = GLES20.glGetAttribLocation(tex2dProgram, "aPos")
         aTex2d = GLES20.glGetAttribLocation(tex2dProgram, "aTex")
         u2d = GLES20.glGetUniformLocation(tex2dProgram, "sTex")
+        return true
     }
 
     private fun link(vs: String, fs: String): Int {
         val v = compile(GLES20.GL_VERTEX_SHADER, vs)
+        if (v == 0) return 0
         val f = compile(GLES20.GL_FRAGMENT_SHADER, fs)
+        if (f == 0) {
+            GLES20.glDeleteShader(v)
+            return 0
+        }
         val p = GLES20.glCreateProgram()
+        if (p == 0) {
+            GLES20.glDeleteShader(v)
+            GLES20.glDeleteShader(f)
+            return 0
+        }
         GLES20.glAttachShader(p, v)
         GLES20.glAttachShader(p, f)
         GLES20.glLinkProgram(p)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, status, 0)
+        GLES20.glDeleteShader(v)
+        GLES20.glDeleteShader(f)
+        if (status[0] == 0) {
+            GLES20.glDeleteProgram(p)
+            return 0
+        }
         return p
     }
 
     private fun compile(type: Int, src: String): Int {
         val s = GLES20.glCreateShader(type)
+        if (s == 0) return 0
         GLES20.glShaderSource(s, src)
         GLES20.glCompileShader(s)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            GLES20.glDeleteShader(s)
+            return 0
+        }
         return s
     }
 
@@ -225,8 +268,20 @@ class GlCompositor {
     fun cameraSurfaceTexture(): SurfaceTexture? = cameraTexture
     fun ingestSurfaceTexture(): SurfaceTexture? = ingestTexture
     fun pipSurfaceTexture(): SurfaceTexture? = pipTexture
-    fun ingestSurface(): Surface? = ingestTexture?.let { Surface(it) }
-    fun pipSurface(): Surface? = pipTexture?.let { Surface(it) }
+
+    fun ingestSurface(): Surface? {
+        if (cachedIngestSurface?.isValid != true) {
+            cachedIngestSurface = ingestTexture?.let { Surface(it) }
+        }
+        return cachedIngestSurface
+    }
+
+    fun pipSurface(): Surface? {
+        if (cachedPipSurface?.isValid != true) {
+            cachedPipSurface = pipTexture?.let { Surface(it) }
+        }
+        return cachedPipSurface
+    }
 
     fun setViewport(w: Int, h: Int) {
         viewW = if (w > 0) w else 1
@@ -250,21 +305,20 @@ class GlCompositor {
         overlayDirty = false
     }
 
-    /** Vẽ 1 khung hình ra cả preview và encoder. */
     fun draw(useIngest: Boolean, showPip: Boolean) {
         if (!ready) return
-        try {
+        runCatching {
             cameraTexture?.updateTexImage()
             cameraTexture?.getTransformMatrix(texMatrix)
-        } catch (_: Exception) {}
+        }
         if (useIngest) {
-            try {
+            runCatching {
                 ingestTexture?.updateTexImage()
                 ingestTexture?.getTransformMatrix(texMatrix)
-            } catch (_: Exception) {}
+            }
         }
         if (showPip) {
-            try { pipTexture?.updateTexImage() } catch (_: Exception) {}
+            runCatching { pipTexture?.updateTexImage() }
         }
         val tex = if (useIngest) ingestTexId else cameraTexId
 
@@ -275,24 +329,21 @@ class GlCompositor {
     }
 
     private fun renderTo(target: EGLSurface, targetW: Int, targetH: Int, tex: Int, _useIngest: Boolean, showPip: Boolean) {
-        makeCurrent(target)
+        if (!makeCurrent(target)) return
         GLES20.glViewport(0, 0, targetW, targetH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        // 1) hình nền (camera hoặc luồng vào) — center-crop
         drawOes(tex, texMatrix, cropScale(srcW, srcH, targetW, targetH))
 
-        // 2) video PiP
         if (showPip && pipTexture != null) {
             val m = FloatArray(16)
-            val st = pipTexture
-            try { st?.getTransformMatrix(m) } catch (_: Exception) { Matrix.setIdentityM(m, 0) }
+            runCatching { pipTexture?.getTransformMatrix(m) }.onFailure { Matrix.setIdentityM(m, 0) }
             drawOesSub(pipTexId, m, 0.28f, 0.28f)
         }
 
-        // 3) overlay
-        if (overlayBitmap != null && !overlayBitmap!!.isRecycled) {
+        val bmp = overlayBitmap
+        if (bmp != null && !bmp.isRecycled) {
             if (overlayDirty) uploadOverlay()
             draw2d(overlayTexId)
         }
@@ -300,10 +351,9 @@ class GlCompositor {
     }
 
     private fun cropScale(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Float {
-        if (srcW <= 0 || srcH <= 0) return 1f
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return 1f
         val srcAspect = srcW.toFloat() / srcH.toFloat()
         val dstAspect = dstW.toFloat() / dstH.toFloat()
-        // Trả về tỉ lệ phóng để phủ kín khung (crop), áp vào toạ độ vertex.
         return if (srcAspect > dstAspect) srcAspect / dstAspect else dstAspect / srcAspect
     }
 
@@ -331,11 +381,9 @@ class GlCompositor {
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
         GLES20.glUniform1i(uOes, 0)
         GLES20.glUniformMatrix4fv(uMatrixOes, 1, false, matrix, 0)
-        val cw = wFrac
-        val ch = hFrac
-        val cx = 1f - cw - 0.03f
-        val cy = -1f + ch + 0.03f
-        val verts = subQuad(cx, cy, cw, ch)
+        val cx = 1f - wFrac - 0.03f
+        val cy = -1f + hFrac + 0.03f
+        val verts = subQuad(cx, cy, wFrac, hFrac)
         verts.position(0)
         GLES20.glEnableVertexAttribArray(aPosOes)
         GLES20.glVertexAttribPointer(aPosOes, 2, GLES20.GL_FLOAT, false, 16, verts)
@@ -366,7 +414,6 @@ class GlCompositor {
     private fun scaleAxisY(scale: Float) = if (scale <= 1f) 1f else scale
 
     private fun baseQuad(sx: Float, sy: Float, ox: Float, oy: Float, alpha: Float): FloatBuffer {
-        val a = alpha.coerceIn(0f, 1f)
         val v = floatArrayOf(
             -sx + ox, -sy + oy, 0f, 1f,
             sx + ox, -sy + oy, 1f, 1f,
@@ -390,9 +437,16 @@ class GlCompositor {
 
     fun release() {
         ready = false
-        try { cameraTexture?.release() } catch (_: Exception) {}
-        try { ingestTexture?.release() } catch (_: Exception) {}
-        try { pipTexture?.release() } catch (_: Exception) {}
+        runCatching { cachedIngestSurface?.release() }
+        runCatching { cachedPipSurface?.release() }
+        cachedIngestSurface = null
+        cachedPipSurface = null
+        runCatching { cameraTexture?.release() }
+        runCatching { ingestTexture?.release() }
+        runCatching { pipTexture?.release() }
+        cameraTexture = null
+        ingestTexture = null
+        pipTexture = null
         if (display != EGL14.EGL_NO_DISPLAY) {
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             if (previewSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, previewSurface)
@@ -400,6 +454,8 @@ class GlCompositor {
             if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
             EGL14.eglTerminate(display)
         }
+        previewSurface = EGL14.EGL_NO_SURFACE
+        encoderSurface = EGL14.EGL_NO_SURFACE
         display = EGL14.EGL_NO_DISPLAY
         context = EGL14.EGL_NO_CONTEXT
     }
