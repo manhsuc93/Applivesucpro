@@ -7,20 +7,29 @@ workflows:
       flutter: stable
       java: 17
     scripts:
+      - name: Prepare logs directory
+        script: |
+          set -e
+          mkdir -p build_logs
       - name: Check project layout & ensure Gradle wrapper
         script: |
           set -e
+          set -o pipefail
           chmod +x scripts/*.sh || true
-          bash scripts/check_project_layout.sh 2>&1 | tee build_logs/layout.log || true
+          if [ -f scripts/check_project_layout.sh ]; then
+            bash scripts/check_project_layout.sh 2>&1 | tee build_logs/layout.log
+          fi
           if [ -f scripts/ensure_gradle_wrapper.sh ]; then
             bash scripts/ensure_gradle_wrapper.sh 2>&1 | tee build_logs/gradle_wrapper.log
           fi
       - name: Get Flutter packages
         script: |
-          mkdir -p build_logs
+          set -e
+          set -o pipefail
           flutter pub get 2>&1 | tee build_logs/pub_get.log
       - name: Build Android APK
         script: |
+          set -e
           set -o pipefail
           flutter build apk --release 2>&1 | tee build_logs/android_build.log
     artifacts:
@@ -34,6 +43,10 @@ workflows:
               echo "=== PHÁT HIỆN LỖI BUILD ANDROID ==="
               echo "Kiểm tra các file log đính kèm trong mục Artifacts (build_logs/*.log):"
               ls -la build_logs/ || true
+              echo "--- 50 dòng cuối của layout.log ---"
+              tail -n 50 build_logs/layout.log || true
+              echo "--- 50 dòng cuối của gradle_wrapper.log ---"
+              tail -n 50 build_logs/gradle_wrapper.log || true
               echo "--- 50 dòng cuối của android_build.log ---"
               tail -n 50 build_logs/android_build.log || true
             else
@@ -51,25 +64,30 @@ workflows:
     scripts:
       - name: Prepare environment & logs
         script: |
+          set -e
+          set -o pipefail
           mkdir -p build_logs
           flutter pub get 2>&1 | tee build_logs/pub_get.log
       - name: Install CocoaPods
         script: |
+          set -e
+          set -o pipefail
           cd ios
           pod install --repo-update 2>&1 | tee ../build_logs/pod_install.log
       - name: Build iOS (.app) không cần ký (no-codesign)
         script: |
+          set -e
           set -o pipefail
           flutter build ios --release --no-codesign 2>&1 | tee build_logs/ios_build.log
       - name: Đóng gói thành file .ipa (Payload) cho TrollStore
         script: |
           set -e
+          set -o pipefail
+          rm -rf build/ios/ipa
           mkdir -p build/ios/ipa/Payload
           cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
-          cd build/ios/ipa
-          zip -r -q ../../../LiveCast-TrollStore.ipa Payload
-          cd ../../..
-          ls -lh LiveCast-TrollStore.ipa
+          (cd build/ios/ipa && zip -r -q "../../../LiveCast-TrollStore.ipa" Payload)
+          ls -lh LiveCast-TrollStore.ipa 2>&1 | tee build_logs/ipa_package.log
     artifacts:
       - LiveCast-TrollStore.ipa
       - build/ios/ipa/*.ipa
