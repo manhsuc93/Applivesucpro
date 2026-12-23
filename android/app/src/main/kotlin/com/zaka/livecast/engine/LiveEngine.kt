@@ -19,8 +19,8 @@ import com.zaka.livecast.rtmp.RtmpIngestServer
 import com.zaka.livecast.rtmp.RtmpPublisher
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.TimeUnit
 
-/** Ghi bản sao MP4 cục bộ trong lúc live. */
 class Mp4Recorder(private val path: String) {
     private var muxer: MediaMuxer? = null
     private var videoTrack = -1
@@ -29,29 +29,21 @@ class Mp4Recorder(private val path: String) {
     private var videoFormat: MediaFormat? = null
     private var audioFormat: MediaFormat? = null
 
-    fun setVideoFormat(f: MediaFormat) {
-        videoFormat = f
-        tryStart()
-    }
-
-    fun setAudioFormat(f: MediaFormat) {
-        audioFormat = f
-        tryStart()
-    }
+    fun setVideoFormat(f: MediaFormat) { videoFormat = f; tryStart() }
+    fun setAudioFormat(f: MediaFormat) { audioFormat = f; tryStart() }
 
     private fun tryStart() {
         if (started) return
         val v = videoFormat ?: return
-        if (audioFormat == null) return
+        val a = audioFormat ?: return
         try {
             val m = MediaMuxer(path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             videoTrack = m.addTrack(v)
-            audioTrack = m.addTrack(audioFormat!!)
+            audioTrack = m.addTrack(a)
             m.start()
             muxer = m
             started = true
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
     }
 
     fun writeVideo(data: ByteArray, keyframe: Boolean, ptsUs: Long) {
@@ -59,8 +51,7 @@ class Mp4Recorder(private val path: String) {
         val m = muxer ?: return
         try {
             val buf = ByteBuffer.allocateDirect(data.size)
-            buf.put(data)
-            buf.position(0)
+            buf.put(data); buf.position(0)
             val info = android.media.MediaCodec.BufferInfo()
             info.set(0, data.size, ptsUs, if (keyframe) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             m.writeSampleData(videoTrack, buf, info)
@@ -72,8 +63,7 @@ class Mp4Recorder(private val path: String) {
         val m = muxer ?: return
         try {
             val buf = ByteBuffer.allocateDirect(data.size)
-            buf.put(data)
-            buf.position(0)
+            buf.put(data); buf.position(0)
             val info = android.media.MediaCodec.BufferInfo()
             info.set(0, data.size, ptsUs, 0)
             m.writeSampleData(audioTrack, buf, info)
@@ -81,8 +71,8 @@ class Mp4Recorder(private val path: String) {
     }
 
     fun stop() {
-        try { muxer?.stop() } catch (_: Exception) {}
-        try { muxer?.release() } catch (_: Exception) {}
+        runCatching { muxer?.stop() }
+        runCatching { muxer?.release() }
         muxer = null
         started = false
     }
@@ -113,7 +103,7 @@ class LiveEngine(
     private var compositor: GlCompositor? = null
     private var camera: Camera2Source? = null
     private var overlayComposer: OverlayComposer? = null
-    private var overlaySpec = OverlaySpec(null)
+    @Volatile private var overlaySpec = OverlaySpec(null)
 
     private var publisher: RtmpPublisher? = null
     private var videoEncoder: H264Encoder? = null
@@ -128,6 +118,7 @@ class LiveEngine(
     private var previewH = 1280
 
     @Volatile private var renderRunning = false
+    private var lastFrameNs = 0L
     private var config = StreamConfig(emptyMap<String, Any?>())
     private var micOn = true
     private var useIngest = false
@@ -145,6 +136,29 @@ class LiveEngine(
 
     private val glReady get() = compositor?.ready == true
 
+    private val renderRunnable = object : Runnable {
+        override fun run() {
+            if (!renderRunning) return
+            val now = System.nanoTime()
+            val dt = if (lastFrameNs == 0L) 0f else ((now - lastFrameNs) / 1_000_000_000.0).toFloat()
+            lastFrameNs = now
+            val fps = if (streaming) config.fps else 30
+            val frameMs = (1000 / fps.coerceIn(10, 60)).toLong()
+            val t0 = System.currentTimeMillis()
+            try {
+                renderOverlayFrame(dt)
+                compositor?.draw(useIngest, overlaySpec.videoVisible)
+            } catch (e: Exception) {
+                onLog("render: ${e.message ?: ""}")
+            }
+            val spent = System.currentTimeMillis() - t0
+            val delay = (frameMs - spent).coerceAtLeast(1L)
+            if (renderRunning) {
+                gl?.postDelayed(this, delay)
+            }
+        }
+    }
+
     init {
         val ht = HandlerThread("livecast-gl")
         ht.start()
@@ -153,9 +167,8 @@ class LiveEngine(
         camera = Camera2Source(context) { msg -> onLog(msg) }
     }
 
-    // ---------- preview ----------
-
     fun attachPreview(surface: Surface, width: Int, height: Int) {
+        if (!surface.isValid) return
         previewSurface = surface
         previewW = if (width > 0) width else 720
         previewH = if (height > 0) height else 1280
@@ -184,28 +197,9 @@ class LiveEngine(
     private fun startRenderLoop() {
         if (renderRunning) return
         renderRunning = true
-        val t = Thread {
-            var last = System.nanoTime()
-            while (renderRunning) {
-                val now = System.nanoTime()
-                val dt = ((now - last) / 1_000_000_000.0).toFloat()
-                last = now
-                val fps = if (streaming) config.fps else 30
-                val frameMs = (1000 / fps.coerceIn(10, 60)).toLong()
-                val t0 = System.currentTimeMillis()
-                try {
-                    renderOverlayFrame(dt)
-                    compositor?.draw(useIngest, overlaySpec.videoVisible)
-                } catch (e: Exception) {
-                    onLog("render: ${e.message ?: ""}")
-                }
-                val spent = System.currentTimeMillis() - t0
-                val sleep = frameMs - spent
-                if (sleep > 0) {
-                    try { Thread.sleep(sleep) } catch (_: InterruptedException) { break }
-                }
-            }
-        }.also { it.isDaemon = true; it.name = "livecast-render"; it.start() }
+        lastFrameNs = 0L
+        gl?.removeCallbacks(renderRunnable)
+        gl?.post(renderRunnable)
     }
 
     private fun renderOverlayFrame(dt: Float) {
@@ -231,7 +225,7 @@ class LiveEngine(
 
     private fun setupPip(path: String?) {
         val surface = compositor?.pipSurface() ?: return
-        if (path.isNullOrEmpty()) return
+        if (path.isNullOrEmpty() || !surface.isValid) return
         try {
             val mp = android.media.MediaPlayer()
             mp.setDataSource(path)
@@ -245,14 +239,10 @@ class LiveEngine(
         }
     }
 
-    // ---------- source ----------
-
     fun startPreview(source: String): Boolean {
         currentSource = source
         useIngest = source == "rtmp"
-        if (useIngest) {
-            return startIngestPath()
-        }
+        if (useIngest) return startIngestPath()
         stopIngestItems()
         val c = compositor
         val st = c?.cameraSurfaceTexture()
@@ -276,18 +266,12 @@ class LiveEngine(
         previewing = false
     }
 
-    fun switchCamera(): Boolean {
-        val ok = camera?.switchToNext() ?: false
-        return ok
-    }
-
-    // ---------- ingest (RTMP in) ----------
+    fun switchCamera(): Boolean = camera?.switchToNext(config.width, config.height) ?: false
 
     private fun startIngestPath(): Boolean {
         val port = ingestPort
         if (!startServer(port)) return false
-        val surface = compositor?.ingestSurface()
-        if (surface == null) {
+        val surface = compositor?.ingestSurface() ?: run {
             onLog("chưa có surface nhận luồng")
             return false
         }
@@ -309,37 +293,21 @@ class LiveEngine(
         ingestPort = port
         if (serverRunning) return true
         val server = RtmpIngestServer(port, object : RtmpIngestServer.Listener {
-            override fun onPublishStart() {
-                serverClients = 1
-                previewing = true
-                pushStats()
-            }
-
-            override fun onVideoConfig(sps: ByteArray, pps: ByteArray) {
-                videoDecoder?.setCsd(sps, pps)
-            }
-
+            override fun onPublishStart() { serverClients = 1; previewing = true; pushStats() }
+            override fun onVideoConfig(sps: ByteArray, pps: ByteArray) { videoDecoder?.setCsd(sps, pps) }
             override fun onVideoFrame(data: ByteArray, isKeyframe: Boolean, ptsMs: Long) {
                 framesIn++
                 videoDecoder?.feed(data, ptsMs)
                 videoDecoder?.drainNow()
             }
-
             override fun onAudioConfig(asc: ByteArray) {
                 if (micOn) {
                     val ad = AacDecoder { onLog(it) }
                     if (ad.start(asc)) audioDecoder = ad
                 }
             }
-
-            override fun onAudioFrame(data: ByteArray, ptsMs: Long) {
-                audioDecoder?.feed(data, ptsMs)
-            }
-
-            override fun onPublishStop() {
-                serverClients = 0
-                pushStats()
-            }
+            override fun onAudioFrame(data: ByteArray, ptsMs: Long) { audioDecoder?.feed(data, ptsMs) }
+            override fun onPublishStop() { serverClients = 0; pushStats() }
         }) { onLog(it) }
         val ok = server.start()
         if (ok) {
@@ -350,23 +318,18 @@ class LiveEngine(
         return ok
     }
 
-    fun stopServer() {
-        stopIngestItems()
-        pushStats()
-    }
+    fun stopServer() { stopIngestItems(); pushStats() }
 
     private fun stopIngestItems() {
-        try { ingestServer?.stop() } catch (_: Exception) {}
+        runCatching { ingestServer?.stop() }
         ingestServer = null
         serverRunning = false
         serverClients = 0
-        try { videoDecoder?.stop() } catch (_: Exception) {}
+        runCatching { videoDecoder?.stop() }
         videoDecoder = null
-        try { audioDecoder?.stop() } catch (_: Exception) {}
+        runCatching { audioDecoder?.stop() }
         audioDecoder = null
     }
-
-    // ---------- stream out ----------
 
     fun startStream(map: Map<String, *>): Boolean {
         if (streaming) return true
@@ -395,8 +358,7 @@ class LiveEngine(
                     videoEncoder = enc
                     val encSurface = enc.inputSurface
                     if (encSurface != null) {
-                        compositor?.attachEncoderSurface(encSurface, w, h)
-                        ok = true
+                        ok = compositor?.attachEncoderSurface(encSurface, w, h) == true
                     }
                 }
             } catch (e: Exception) {
@@ -405,7 +367,7 @@ class LiveEngine(
                 latch.countDown()
             }
         }
-        latch.await()
+        runCatching { latch.await(3, TimeUnit.SECONDS) }
         if (!ok) {
             onLog("không khởi động được bộ mã hoá")
             return false
@@ -454,22 +416,19 @@ class LiveEngine(
         if (enc.start()) audioEncoder = enc else onLog("không mở được micro")
     }
 
-    fun stopStream() {
-        stopStreamInternal()
-        pushStats()
-    }
+    fun stopStream() { stopStreamInternal(); pushStats() }
 
     private fun stopStreamInternal() {
         streaming = false
-        try { audioEncoder?.stop() } catch (_: Exception) {}
+        runCatching { audioEncoder?.stop() }
         audioEncoder = null
-        try { publisher?.close() } catch (_: Exception) {}
+        runCatching { publisher?.close() }
         publisher = null
         gl?.post {
-            try {
+            runCatching {
                 compositor?.detachEncoderSurface()
                 videoEncoder?.stop()
-            } catch (_: Exception) {}
+            }
             videoEncoder = null
         }
         if (recording) stopRecording()
@@ -481,7 +440,7 @@ class LiveEngine(
     fun setMic(enabled: Boolean) {
         micOn = enabled
         if (!enabled) {
-            try { audioEncoder?.stop() } catch (_: Exception) {}
+            runCatching { audioEncoder?.stop() }
             audioEncoder = null
         } else if (streaming && audioEncoder == null) {
             startAudio()
@@ -489,8 +448,6 @@ class LiveEngine(
     }
 
     fun setPort(port: Int) { ingestPort = port }
-
-    // ---------- recording ----------
 
     fun startRecording(): Boolean {
         val dir = File(context.getExternalFilesDir(null), "recordings")
@@ -506,20 +463,19 @@ class LiveEngine(
 
     fun stopRecording() {
         recording = false
-        try { recorder?.stop() } catch (_: Exception) {}
+        runCatching { recorder?.stop() }
         recorder = null
     }
 
-    // ---------- stats ----------
-
     private fun pushStats() {
+        val elapsedSec = if (streamStartMs > 0) ((System.currentTimeMillis() - streamStartMs) / 1000).coerceAtLeast(1) else 1L
         val stats = mapOf(
             "previewing" to previewing,
             "streaming" to streaming,
             "recording" to recording,
             "serverRunning" to serverRunning,
             "serverClients" to serverClients,
-            "bitrateKbps" to ((bytesOut * 8) / 1000 / ((System.currentTimeMillis() - streamStartMs).coerceAtLeast(1) / 1000).coerceAtLeast(1)).toInt(),
+            "bitrateKbps" to ((bytesOut * 8) / 1000 / elapsedSec).toInt(),
             "seconds" to if (streamStartMs > 0) ((System.currentTimeMillis() - streamStartMs) / 1000).toInt() else 0,
             "error" to lastError,
             "framesIn" to framesIn.toInt(),
@@ -530,12 +486,13 @@ class LiveEngine(
     }
 
     fun release() {
+        renderRunning = false
+        gl?.removeCallbacks(renderRunnable)
         stopStreamInternal()
         stopIngestItems()
         camera?.stop()
-        renderRunning = false
-        gl?.post { try { compositor?.release() } catch (_: Exception) {} }
-        try { glThread?.quitSafely() } catch (_: Exception) {}
+        gl?.post { runCatching { compositor?.release() } }
+        runCatching { glThread?.quitSafely() }
         glThread = null
         gl = null
     }
