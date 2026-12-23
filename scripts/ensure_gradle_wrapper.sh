@@ -36,21 +36,16 @@ WRAPPER_SCRIPT="$ANDROID_DIR/gradlew"
 WRAPPER_VERSION="9.3.1"
 
 if [ ! -s "$WRAPPER_JAR" ] || [ ! -s "$WRAPPER_SCRIPT" ]; then
-  echo "Gradle Wrapper is absent; preparing Gradle $WRAPPER_VERSION."
-  if command -v gradle >/dev/null 2>&1; then
-    GRADLE_CMD="$(command -v gradle)"
-  else
-    echo "System Gradle not found; downloading Gradle $WRAPPER_VERSION."
-    TEMP_GRADLE_DIR="${TMPDIR:-/tmp}/live-sucpro-gradle"
-    mkdir -p "$TEMP_GRADLE_DIR"
-    if [ ! -x "$TEMP_GRADLE_DIR/gradle-$WRAPPER_VERSION/bin/gradle" ]; then
-      curl --fail --location --retry 3 --retry-delay 2 \
-        "https://services.gradle.org/distributions/gradle-$WRAPPER_VERSION-bin.zip" \
-        --output "$TEMP_GRADLE_DIR/gradle-$WRAPPER_VERSION-bin.zip"
-      unzip -q -o "$TEMP_GRADLE_DIR/gradle-$WRAPPER_VERSION-bin.zip" -d "$TEMP_GRADLE_DIR"
-    fi
-    GRADLE_CMD="$TEMP_GRADLE_DIR/gradle-$WRAPPER_VERSION/bin/gradle"
+  echo "Gradle Wrapper is absent; downloading and running Gradle $WRAPPER_VERSION directly."
+  TEMP_GRADLE_DIR="${TMPDIR:-/tmp}/live-sucpro-gradle"
+  mkdir -p "$TEMP_GRADLE_DIR"
+  if [ ! -x "$TEMP_GRADLE_DIR/gradle-$WRAPPER_VERSION/bin/gradle" ]; then
+    curl --fail --location --retry 3 --retry-delay 2 \
+      "https://services.gradle.org/distributions/gradle-$WRAPPER_VERSION-bin.zip" \
+      --output "$TEMP_GRADLE_DIR/gradle-$WRAPPER_VERSION-bin.zip"
+    unzip -q -o "$TEMP_GRADLE_DIR/gradle-$WRAPPER_VERSION-bin.zip" -d "$TEMP_GRADLE_DIR"
   fi
+  GRADLE_CMD="$TEMP_GRADLE_DIR/gradle-$WRAPPER_VERSION/bin/gradle"
   "$GRADLE_CMD" --no-daemon -p "$ANDROID_DIR" wrapper \
     --gradle-version "$WRAPPER_VERSION" --distribution-type all
 fi
