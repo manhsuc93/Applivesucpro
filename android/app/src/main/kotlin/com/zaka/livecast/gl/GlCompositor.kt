@@ -289,7 +289,6 @@ class GlCompositor {
         viewH = if (h > 0) h else 1
     }
 
-    /** Cập nhật kích thước thực của khung hình nguồn để tính crop đúng tỉ lệ. */
     fun setSourceSize(w: Int, h: Int) {
         if (w > 0 && h > 0) {
             srcW = w
@@ -362,18 +361,22 @@ class GlCompositor {
     }
 
     /**
-     * Tính hệ số scale (sx, sy) cho center-crop phủ kín khung đích mà không bóp méo.
-     * - Nếu nguồn rộng hơn đích (srcAspect > dstAspect): giữ nguyên sy=1, mở rộng sx = srcAspect / dstAspect.
-     * - Nếu nguồn cao hơn đích (srcAspect < dstAspect): giữ nguyên sx=1, mở rộng sy = dstAspect / srcAspect.
+     * Đồng bộ chiều của nguồn với chiều của khung đích trước khi tính center-crop,
+     * tránh tình trạng xoay ngang bị phóng dí sát do lệch trục (srcW/srcH vs targetW/targetH).
      */
     private fun computeCropScale(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Pair<Float, Float> {
         if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return 1f to 1f
-        val srcAspect = srcW.toFloat() / srcH.toFloat()
+        val srcIsLandscape = srcW >= srcH
+        val dstIsLandscape = dstW >= dstH
+        val effSrcW = if (srcIsLandscape == dstIsLandscape) srcW else srcH
+        val effSrcH = if (srcIsLandscape == dstIsLandscape) srcH else srcW
+        val srcAspect = effSrcW.toFloat() / effSrcH.toFloat()
         val dstAspect = dstW.toFloat() / dstH.toFloat()
+        val maxRatio = 1.35f
         return if (srcAspect > dstAspect) {
-            (srcAspect / dstAspect) to 1f
+            (srcAspect / dstAspect).coerceAtMost(maxRatio) to 1f
         } else {
-            1f to (dstAspect / srcAspect)
+            1f to (dstAspect / srcAspect).coerceAtMost(maxRatio)
         }
     }
 
@@ -430,11 +433,6 @@ class GlCompositor {
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 
-    /**
-     * Tọa độ UV chuẩn OpenGL (0,0) ở dưới-trái, (1,1) ở trên-phải.
-     * SurfaceTexture.getTransformMatrix(texMatrix) đã bao gồm xoay/lật của cảm biến camera,
-     * nên UV không được đảo ngược trục Y (nếu đảo sẽ làm hình bị lộn ngược).
-     */
     private fun baseQuad(sx: Float, sy: Float, ox: Float, oy: Float): FloatBuffer {
         val v = floatArrayOf(
             -sx + ox, -sy + oy, 0f, 0f,
