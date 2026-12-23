@@ -1,10 +1,8 @@
 package com.zaka.livecast
 
 import android.content.Context
-import android.content.Intent
 import android.os.Handler
 import android.os.Looper
-import android.view.Surface
 import com.zaka.livecast.engine.LiveEngine
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.EventChannel
@@ -96,12 +94,10 @@ class LiveCastPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 result.success(true)
             }
             "startService" -> {
-                val intent = Intent(appContext, LiveCastService::class.java)
-                appContext.startForegroundService(intent)
-                result.success(true)
+                emitEvent(mapOf("type" to "log", "message" to "LiveCastService chưa được cấu hình"))
+                result.success(false)
             }
             "stopService" -> {
-                appContext.stopService(Intent(appContext, LiveCastService::class.java))
                 result.success(true)
             }
             else -> result.notImplemented()
