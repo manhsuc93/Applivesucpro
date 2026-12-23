@@ -274,6 +274,8 @@ class LiveEngine(
 
     fun switchCamera(): Boolean = camera?.switchToNext(config.width, config.height) ?: false
 
+    fun setZoom(zoom: Float): Boolean = camera?.setZoom(zoom) ?: false
+
     private fun startIngestPath(): Boolean {
         val port = ingestPort
         if (!startServer(port)) return false
