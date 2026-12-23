@@ -47,8 +47,8 @@ class LiveCastPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 val surfaceId = (call.argument<Number>("surfaceId")?.toLong() ?: -1L)
                 val w = call.argument<Int>("width") ?: 720
                 val h = call.argument<Int>("height") ?: 1280
-                val entry = textures?.textureEntries?.firstOrNull { it.id() == surfaceId }
-                val surface = if (entry is TextureRegistry.SurfaceProducer) entry.surface else null
+                val producer = textures as? TextureRegistry.SurfaceProducer
+                val surface = if (producer != null && surfaceId >= 0L) producer.surface else null
                 if (surface != null) {
                     eng.attachPreview(surface, w, h)
                     result.success(true)
