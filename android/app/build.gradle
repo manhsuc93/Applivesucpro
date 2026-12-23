@@ -1,91 +1,35 @@
 plugins {
-    id "com.android.application"
-    id "dev.flutter.flutter-gradle-plugin"
+id "com.android.application"
+id "kotlin-android"
+// The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+id "dev.flutter.flutter-gradle-plugin"
 }
-
-def localProperties = new Properties()
-def localPropertiesFile = rootProject.file('local.properties')
-if (localPropertiesFile.exists()) {
-    localPropertiesFile.withReader('UTF-8') { reader ->
-        localProperties.load(reader)
-    }
-}
-
-def keystoreProperties = new Properties()
-def keystorePropertiesFile = rootProject.file('key.properties')
-if (keystorePropertiesFile.exists()) {
-    keystorePropertiesFile.withReader('UTF-8') { reader ->
-        keystoreProperties.load(reader)
-    }
-}
-
-def flutterVersionCode = localProperties.getProperty('flutter.versionCode') ?: '3'
-def flutterVersionName = localProperties.getProperty('flutter.versionName') ?: '1.2.0'
-
-def cmKeystorePath = System.getenv('CM_KEYSTORE_PATH')
-def hasCodemagicKeystore = cmKeystorePath != null && !cmKeystorePath.trim().isEmpty()
-def hasLocalKeystore = keystorePropertiesFile.exists()
-
 android {
-    namespace "com.zaka.livecast"
-    compileSdkVersion flutter.compileSdkVersion
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = '17'
-    }
-
-    sourceSets {
-        main.java.srcDirs += 'src/main/kotlin'
-    }
-
-    defaultConfig {
-        applicationId "com.zaka.livecast"
-        minSdkVersion 21
-        targetSdkVersion flutter.targetSdkVersion
-        versionCode flutterVersionCode.toInteger()
-        versionName flutterVersionName
-        multiDexEnabled true
-        ndk {
-            abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86_64'
-        }
-    }
-
-    signingConfigs {
-        release {
-            if (hasCodemagicKeystore) {
-                storeFile file(cmKeystorePath)
-                storePassword System.getenv('CM_KEYSTORE_PASSWORD')
-                keyAlias System.getenv('CM_KEY_ALIAS')
-                keyPassword System.getenv('CM_KEY_PASSWORD')
-            } else if (hasLocalKeystore) {
-                keyAlias keystoreProperties['keyAlias']
-                keyPassword keystoreProperties['keyPassword']
-                storeFile file(keystoreProperties['storeFile'])
-                storePassword keystoreProperties['storePassword']
-            }
-        }
-    }
-
-    buildTypes {
-        release {
-            // If no private release keystore is configured, use the debug key
-            // so a test APK can still be produced. Upload a permanent keystore
-            // before publishing or updating an existing production app.
-            signingConfig hasCodemagicKeystore || hasLocalKeystore ? signingConfigs.release : signingConfigs.debug
-            minifyEnabled false
-            shrinkResources false
-        }
-        debug {
-            signingConfig signingConfigs.debug
-        }
-    }
+namespace = "com.example.applivesucpro"
+compileSdk = flutter.compileSdkVersion
+ndkVersion = flutter.ndkVersion
+compileOptions {
+sourceCompatibility = JavaVersion.VERSION_17
+targetCompatibility = JavaVersion.VERSION_17
 }
-
+defaultConfig {
+applicationId = "com.example.applivesucpro"
+minSdk = flutter.minSdkVersion
+targetSdk = flutter.targetSdkVersion
+versionCode = flutter.versionCode
+versionName = flutter.versionName
+}
+buildTypes {
+release {
+signingConfig = signingConfigs.debug
+}
+}
+}
+kotlin {
+compilerOptions {
+jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+}
+}
 flutter {
-    source '../..'
+source = "../.."
 }
