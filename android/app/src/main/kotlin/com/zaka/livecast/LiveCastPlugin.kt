@@ -33,59 +33,105 @@ class LiveCastPlugin(
     private val methodChannel = MethodChannel(messenger, "com.zaka.livecast/core", StandardMethodCodec.INSTANCE)
     private val eventChannel = EventChannel(messenger, "com.zaka.livecast/state", StandardMethodCodec.INSTANCE)
 
-    private var events: EventChannel.EventSink? = null
+    @Volatile private var events: EventChannel.EventSink? = null
+    @Volatile private var isDisposed = false
     private var pendingPermission: MethodChannel.Result? = null
     private var pendingPick: MethodChannel.Result? = null
 
     val engine: LiveEngine by lazy {
-        LiveEngine(activity.applicationContext, { stats ->
-            activity.runOnUiThread { events?.success(stats) }
-        }, { msg -> android.util.Log.i("LiveCast", msg) })
+        LiveEngine(
+            activity.applicationContext,
+            { stats ->
+                if (isDisposed || activity.isFinishing || activity.isDestroyed) return@LiveEngine
+                activity.runOnUiThread {
+                    if (!isDisposed) {
+                        runCatching { events?.success(stats) }
+                    }
+                }
+            },
+            { msg -> android.util.Log.i("LiveCast", msg) }
+        )
     }
 
     fun attach() {
+        isDisposed = false
         methodChannel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        if (isDisposed) {
+            result.success(null)
+            return
+        }
         when (call.method) {
             "initialize" -> result.success(null)
             "requestPermissions" -> requestPermissions(result)
             "startPreview" -> {
                 @Suppress("UNCHECKED_CAST")
                 val source = (call.arguments as? Map<String, Any?>)?.get("source") as? String ?: "cam"
-                val ok = engine.startPreview(source)
+                val ok = runCatching { engine.startPreview(source) }.getOrElse {
+                    android.util.Log.e("LiveCast", "startPreview error", it)
+                    false
+                }
                 result.success(ok)
             }
-            "stopPreview" -> { engine.stopPreview(); result.success(null) }
-            "switchCamera" -> result.success(engine.switchCamera())
+            "stopPreview" -> {
+                runCatching { engine.stopPreview() }
+                result.success(null)
+            }
+            "switchCamera" -> {
+                val ok = runCatching { engine.switchCamera() }.getOrDefault(false)
+                result.success(ok)
+            }
             "applyOverlay" -> {
                 @Suppress("UNCHECKED_CAST")
                 val ov = (call.arguments as? Map<String, Any?>)?.get("overlay")
                 val json = if (ov is Map<*, *>) com.zaka.livecast.overlay.JsonUtil.mapToJson(ov) else ov as? String
-                if (json != null) engine.setOverlay(json)
+                if (json != null) runCatching { engine.setOverlay(json) }
                 result.success(null)
             }
             "startStream" -> {
                 @Suppress("UNCHECKED_CAST")
                 val args = call.arguments as? Map<String, Any?> ?: emptyMap()
-                result.success(engine.startStream(args))
+                val ok = runCatching { engine.startStream(args) }.getOrElse {
+                    android.util.Log.e("LiveCast", "startStream error", it)
+                    false
+                }
+                result.success(ok)
             }
-            "stopStream" -> { engine.stopStream(); result.success(null) }
-            "startServer" -> {
-                val port = (call.arguments as? Map<*, *>)?.get("port") as? Int ?: 1935
-                engine.setPort(port)
-                result.success(engine.startServer(port))
-            }
-            "stopServer" -> { engine.stopServer(); result.success(null) }
-            "setMic" -> {
-                val on = (call.arguments as? Map<*, *>)?.get("enabled") as? Boolean ?: true
-                engine.setMic(on)
+            "stopStream" -> {
+                runCatching { engine.stopStream() }
                 result.success(null)
             }
-            "startRecording" -> result.success(engine.startRecording())
-            "stopRecording" -> { engine.stopRecording(); result.success(null) }
+            "startServer" -> {
+                val port = (call.arguments as? Map<*, *>)?.get("port") as? Int ?: 1935
+                val ok = runCatching {
+                    engine.setPort(port)
+                    engine.startServer(port)
+                }.getOrElse {
+                    android.util.Log.e("LiveCast", "startServer error", it)
+                    false
+                }
+                result.success(ok)
+            }
+            "stopServer" -> {
+                runCatching { engine.stopServer() }
+                result.success(null)
+            }
+            "setMic" -> {
+                val on = (call.arguments as? Map<*, *>)?.get("enabled") as? Boolean ?: true
+                runCatching { engine.setMic(on) }
+                result.success(null)
+            }
+            "startRecording" -> {
+                val ok = runCatching { engine.startRecording() }.getOrDefault(false)
+                result.success(ok)
+            }
+            "stopRecording" -> {
+                runCatching { engine.stopRecording() }
+                result.success(null)
+            }
             "pickMedia" -> pickMedia(call, result)
             "appFilesPath" -> result.success(activity.filesDir.absolutePath)
             "readConfig" -> result.success(readConfigFile())
@@ -106,13 +152,28 @@ class LiveCastPlugin(
     }.getOrNull()
 
     private fun requestPermissions(result: MethodChannel.Result) {
-        if (hasPermissions()) { result.success(true); return }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) { result.success(true); return }
+        if (hasPermissions()) {
+            result.success(true)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            result.success(true)
+            return
+        }
+        if (pendingPermission != null) {
+            result.success(false)
+            return
+        }
         pendingPermission = result
-        activity.requestPermissions(
-            arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
-            REQ_PERMISSIONS
-        )
+        runCatching {
+            activity.requestPermissions(
+                arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO),
+                REQ_PERMISSIONS
+            )
+        }.onFailure {
+            pendingPermission?.success(false)
+            pendingPermission = null
+        }
     }
 
     private fun hasPermissions(): Boolean {
@@ -123,13 +184,22 @@ class LiveCastPlugin(
     }
 
     private fun pickMedia(call: MethodCall, result: MethodChannel.Result) {
+        if (pendingPick != null) {
+            result.success(null)
+            return
+        }
         val type = (call.arguments as? Map<*, *>)?.get("type") as? String ?: "image"
         pendingPick = result
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
             this.type = if (type == "video") "video/*" else "image/*"
             addCategory(Intent.CATEGORY_OPENABLE)
         }
-        activity.startActivityForResult(Intent.createChooser(intent, "Chọn tệp"), REQ_PICK)
+        runCatching {
+            activity.startActivityForResult(Intent.createChooser(intent, "Chọn tệp"), REQ_PICK)
+        }.onFailure {
+            pendingPick?.success(null)
+            pendingPick = null
+        }
     }
 
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
@@ -179,8 +249,11 @@ class LiveCastPlugin(
     }
 
     fun dispose() {
+        isDisposed = true
+        events = null
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
+        runCatching { engine.release() }
     }
 
     companion object {
@@ -210,19 +283,29 @@ class LiveCastView(
     override fun getView(): View = surfaceView
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        plugin.engine.attachPreview(holder.surface, surfaceView.width, surfaceView.height)
+        val s = holder.surface
+        if (s != null && s.isValid) {
+            runCatching {
+                plugin.engine.attachPreview(s, surfaceView.width, surfaceView.height)
+            }
+        }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        plugin.engine.attachPreview(holder.surface, width, height)
+        val s = holder.surface
+        if (s != null && s.isValid) {
+            runCatching {
+                plugin.engine.attachPreview(s, width, height)
+            }
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        plugin.engine.detachPreview()
+        runCatching { plugin.engine.detachPreview() }
     }
 
     override fun dispose() {
         surfaceView.holder.removeCallback(this)
-        plugin.engine.detachPreview()
+        runCatching { plugin.engine.detachPreview() }
     }
 }
