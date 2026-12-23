@@ -33,7 +33,7 @@ mkdir -p "$ANDROID_DIR/gradle/wrapper"
 
 WRAPPER_JAR="$ANDROID_DIR/gradle/wrapper/gradle-wrapper.jar"
 WRAPPER_SCRIPT="$ANDROID_DIR/gradlew"
-WRAPPER_VERSION="8.12"
+WRAPPER_VERSION="9.3.1"
 
 if [ ! -s "$WRAPPER_JAR" ] || [ ! -s "$WRAPPER_SCRIPT" ]; then
   echo "Gradle Wrapper is absent; preparing Gradle $WRAPPER_VERSION."
