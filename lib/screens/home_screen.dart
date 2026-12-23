@@ -29,6 +29,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _previewReady = false;
   bool _micOn = true;
   bool _editScore = false;
+  double _zoom = 1.0;
+  bool _showZoomSlider = false;
 
   // Trạng thái kéo/zoom bàn tỉ số (theo toạ độ chuẩn hoá 0..1 của khung hình).
   double _gestureStartScale = 1;
@@ -180,6 +182,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (sourceChanged) {
         if (_stats.streaming) await _bridge.stopStream();
         await _bridge.stopPreview();
+        setState(() {
+          _zoom = 1.0;
+          _showZoomSlider = false;
+        });
         await _bridge.startPreview(_config.source);
       }
     } else {
@@ -208,6 +214,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _applyZoom(double value) async {
+    final clamped = value.clamp(1.0, 5.0);
+    setState(() => _zoom = clamped);
+    await _bridge.setZoom(clamped);
+  }
+
   @override
   Widget build(BuildContext context) {
     final live = _stats.streaming;
@@ -228,6 +240,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 _topBar(live, compact: isLandscape),
                 const Spacer(),
+                if (_showZoomSlider && _config.source == live_types.InputSource.cam)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _zoomSliderBar(compact: isLandscape),
+                  ),
                 _bottomBar(live, compact: isLandscape),
               ],
             ),
@@ -239,6 +256,58 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               top: isLandscape ? 58 : 76,
               child: _errorBanner(_stats.error!),
             ),
+        ],
+      ),
+    );
+  }
+
+  Widget _zoomSliderBar({bool compact = false}) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 14 : 12,
+        vertical: compact ? 4 : 6,
+      ),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+      ),
+      child: Row(
+        children: [
+          const Text('1.0x', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+          Expanded(
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+              ),
+              child: Slider(
+                value: _zoom,
+                min: 1.0,
+                max: 5.0,
+                divisions: 40,
+                label: '${_zoom.toStringAsFixed(1)}x',
+                onChanged: (v) => _applyZoom(v),
+              ),
+            ),
+          ),
+          const Text('5.0x', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+          const SizedBox(width: 6),
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => _applyZoom(1.0),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              child: Text(
+                'Đặt lại',
+                style: TextStyle(
+                  color: _zoom > 1.0 ? const Color(0xFF60A5FA) : Colors.white54,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -406,6 +475,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _bottomBar(bool live, {bool compact = false}) {
+    final canZoom = _config.source == live_types.InputSource.cam;
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 12 : 8,
@@ -423,8 +493,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _roundBtn(
             icon: Icons.cameraswitch_outlined,
             label: 'Đổi',
-            onTap: _config.source == live_types.InputSource.cam
-                ? () => _bridge.switchCamera()
+            onTap: canZoom
+                ? () async {
+                    await _bridge.switchCamera();
+                    setState(() {
+                      _zoom = 1.0;
+                      _showZoomSlider = false;
+                    });
+                  }
+                : () => _toast('Chỉ dùng cho camera trong máy'),
+          ),
+          _roundBtn(
+            icon: _showZoomSlider ? Icons.zoom_out : Icons.zoom_in,
+            label: '${_zoom.toStringAsFixed(1)}x',
+            active: _showZoomSlider || _zoom > 1.01,
+            onTap: canZoom
+                ? () => setState(() => _showZoomSlider = !_showZoomSlider)
                 : () => _toast('Chỉ dùng cho camera trong máy'),
           ),
           _roundBtn(
@@ -475,7 +559,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       borderRadius: BorderRadius.circular(18),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -497,7 +581,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           onTap: _toggleStream,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 200),
-            width: 132,
+            width: 124,
             height: 46,
             alignment: Alignment.center,
             decoration: BoxDecoration(
@@ -571,7 +655,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final order = live_types.InputSource.values;
     final next = order[(order.indexOf(_config.source) + 1) % order.length];
-    setState(() => _config.source = next);
+    setState(() {
+      _config.source = next;
+      _zoom = 1.0;
+      _showZoomSlider = false;
+    });
     await _saveConfig();
     if (next == live_types.InputSource.rtmpIn) {
       final ok = await _bridge.startServer(_config.rtmpInPort);
