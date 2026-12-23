@@ -1,19 +1,19 @@
 import 'package:flutter/material.dart';
 
 import '../core/live_bridge.dart';
-import '../core/live_types.dart';
+import '../core/live_types.dart' as live_types;
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.config});
 
-  final LiveConfig config;
+  final live_types.LiveConfig config;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late LiveConfig _cfg = LiveConfig(
+  late live_types.LiveConfig _cfg = live_types.LiveConfig(
     streamUrl: widget.config.streamUrl,
     videoBitrate: widget.config.videoBitrate,
     audioBitrate: widget.config.audioBitrate,
@@ -83,9 +83,9 @@ class _SettingsPageState extends State<SettingsPage> {
           _row(
             'Độ phân giải',
             DropdownButton<String>(
-              value: LiveConfig.resolutions.contains(resLabel) ? resLabel : '1280x720',
+              value: live_types.LiveConfig.resolutions.contains(resLabel) ? resLabel : '1280x720',
               underline: const SizedBox.shrink(),
-              items: LiveConfig.resolutions
+              items: live_types.LiveConfig.resolutions
                   .map((r) => DropdownMenuItem(value: r, child: Text(r, style: const TextStyle(fontSize: 13.5))))
                   .toList(),
               onChanged: (v) => v == null ? null : _applyResolution(v),
@@ -94,9 +94,9 @@ class _SettingsPageState extends State<SettingsPage> {
           _row(
             'Khung hình',
             DropdownButton<int>(
-              value: LiveConfig.fpsOptions.contains(_cfg.fps) ? _cfg.fps : 30,
+              value: live_types.LiveConfig.fpsOptions.contains(_cfg.fps) ? _cfg.fps : 30,
               underline: const SizedBox.shrink(),
-              items: LiveConfig.fpsOptions
+              items: live_types.LiveConfig.fpsOptions
                   .map((f) => DropdownMenuItem(value: f, child: Text('$f fps', style: const TextStyle(fontSize: 13.5))))
                   .toList(),
               onChanged: (v) => setState(() => _cfg.fps = v ?? 30),
@@ -117,10 +117,10 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
           _row(
             'Hướng khung',
-            SegmentedButton<VideoOrientation>(
+            SegmentedButton<live_types.VideoOrientation>(
               segments: const [
-                ButtonSegment(value: VideoOrientation.portrait, label: Text('Dọc')),
-                ButtonSegment(value: VideoOrientation.landscape, label: Text('Ngang')),
+                ButtonSegment(value: live_types.VideoOrientation.portrait, label: Text('Dọc')),
+                ButtonSegment(value: live_types.VideoOrientation.landscape, label: Text('Ngang')),
               ],
               selected: {_cfg.orientation},
               onSelectionChanged: (s) => setState(() => _cfg.orientation = s.first),
@@ -154,16 +154,16 @@ class _SettingsPageState extends State<SettingsPage> {
           _section('Nguồn hình'),
           _row(
             'Đang dùng',
-            DropdownButton<InputSource>(
+            DropdownButton<live_types.InputSource>(
               value: _cfg.source,
               underline: const SizedBox.shrink(),
-              items: InputSource.values
+              items: live_types.InputSource.values
                   .map((s) => DropdownMenuItem(value: s, child: Text(_sourceName(s), style: const TextStyle(fontSize: 13.5))))
                   .toList(),
-              onChanged: (v) => setState(() => _cfg.source = v ?? InputSource.cam),
+              onChanged: (v) => setState(() => _cfg.source = v ?? live_types.InputSource.cam),
             ),
           ),
-          if (_cfg.source == InputSource.rtmpIn) ...[
+          if (_cfg.source == live_types.InputSource.rtmpIn) ...[
             Row(
               children: [
                 Expanded(
@@ -205,10 +205,10 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  String _sourceName(InputSource s) => switch (s) {
-        InputSource.cam => 'Camera trong máy',
-        InputSource.hdmi => 'HDMI / USB (UVC)',
-        InputSource.rtmpIn => 'Nhận RTMP từ máy khác',
+  String _sourceName(live_types.InputSource s) => switch (s) {
+        live_types.InputSource.cam => 'Camera trong máy',
+        live_types.InputSource.hdmi => 'HDMI / USB (UVC)',
+        live_types.InputSource.rtmpIn => 'Nhận RTMP từ máy khác',
       };
 
   Future<void> _toggleServer() async {
