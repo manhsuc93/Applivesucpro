@@ -198,6 +198,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final live = _stats.streaming;
+    final isLandscape =
+        MediaQuery.of(context).orientation == Orientation.landscape;
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
@@ -205,12 +207,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           Positioned.fill(child: _preview()),
           Positioned.fill(child: _scoreGestureLayer()),
           SafeArea(
-            minimum: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            minimum: EdgeInsets.symmetric(
+              horizontal: isLandscape ? 14 : 10,
+              vertical: isLandscape ? 6 : 8,
+            ),
             child: Column(
               children: [
-                _topBar(live),
+                _topBar(live, compact: isLandscape),
                 const Spacer(),
-                _bottomBar(live),
+                _bottomBar(live, compact: isLandscape),
               ],
             ),
           ),
@@ -218,7 +223,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Positioned(
               left: 12,
               right: 12,
-              top: 76,
+              top: isLandscape ? 58 : 76,
               child: _errorBanner(_stats.error!),
             ),
         ],
@@ -278,13 +283,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
-  Widget _topBar(bool live) {
+  Widget _topBar(bool live, {bool compact = false}) {
     final statusColor = live ? const Color(0xFFE53935) : const Color(0xFF6B7280);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 10,
+        vertical: compact ? 6 : 8,
+      ),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
       ),
       child: Row(
         children: [
@@ -295,10 +304,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           const SizedBox(width: 7),
           Text(
-            live ? 'ĐANG LIVE' : 'Sẵn sàng',
+            live ? 'ĐANG LIVE' : 'SẴN SÀNG',
             style: TextStyle(
               color: live ? const Color(0xFFFF6E6A) : Colors.white70,
-              fontSize: 12.5,
+              fontSize: compact ? 12 : 12.5,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.2,
             ),
@@ -306,11 +315,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           if (live) ...[
             const SizedBox(width: 10),
             Text('${_stats.bitrateKbps} kbps',
-                style: const TextStyle(color: Colors.white70, fontSize: 11.5)),
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: compact ? 11 : 11.5,
+                )),
             const SizedBox(width: 8),
             Text(formatDuration(_stats.seconds),
-                style: const TextStyle(
-                    color: Colors.white, fontSize: 11.5, fontFeatures: [FontFeature.tabularFigures()])),
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: compact ? 11 : 11.5,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                )),
           ],
           const Spacer(),
           _sourceChip(),
@@ -377,15 +392,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _bottomBar(bool live) {
+  Widget _bottomBar(bool live, {bool compact = false}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 12 : 8,
+        vertical: compact ? 6 : 8,
+      ),
       decoration: BoxDecoration(
         color: Colors.black.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           _roundBtn(
             icon: Icons.cameraswitch_outlined,
@@ -403,6 +423,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               await _bridge.setMic(_micOn);
             },
           ),
+          // Nút LIVE duy nhất: BẮT ĐẦU / KẾT THÚC cố định cùng một vị trí
           _liveBtn(live),
           _roundBtn(
             icon: Icons.layers_outlined,
@@ -412,7 +433,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           _roundBtn(
             icon: _stats.recording ? Icons.fiber_manual_record : Icons.fiber_manual_record_outlined,
-            label: 'Ghi',
+            label: _stats.recording ? 'Dừng ghi' : 'Ghi',
             active: _stats.recording,
             activeColor: const Color(0xFFEF4444),
             onTap: () async {
@@ -455,34 +476,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _liveBtn(bool live) {
-    return GestureDetector(
-      onTap: _toggleStream,
-      child: Container(
-        width: 74,
-        height: 46,
-        decoration: BoxDecoration(
-          color: live ? const Color(0xFFB71C1C) : const Color(0xFFE53935),
-          borderRadius: BorderRadius.circular(23),
-          boxShadow: [
-            BoxShadow(
-              color: const Color(0xFFE53935).withValues(alpha: 0.45),
-              blurRadius: 14,
-              spreadRadius: 1,
+    final bgColor = live ? const Color(0xFFE53935) : const Color(0xFF2E7D32);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        GestureDetector(
+          onTap: _toggleStream,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            width: 132,
+            height: 46,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: bgColor,
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: [
+                BoxShadow(
+                  color: bgColor.withValues(alpha: 0.45),
+                  blurRadius: 12,
+                  spreadRadius: 1,
+                ),
+              ],
             ),
-          ],
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  live ? Icons.stop_circle_outlined : Icons.sensors,
+                  color: Colors.white,
+                  size: 19,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  live ? 'KẾT THÚC' : 'BẮT ĐẦU',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(live ? Icons.stop_rounded : Icons.podcasts,
-                color: Colors.white, size: 20),
-            const SizedBox(width: 4),
-            Text(live ? 'STOP' : 'LIVE',
-                style: const TextStyle(
-                    color: Colors.white, fontWeight: FontWeight.w800, fontSize: 12.5)),
-          ],
+        const SizedBox(height: 3),
+        Text(
+          live ? 'Đang phát LIVE' : 'Chưa phát',
+          style: const TextStyle(color: Colors.white70, fontSize: 10),
         ),
-      ),
+      ],
     );
   }
 
