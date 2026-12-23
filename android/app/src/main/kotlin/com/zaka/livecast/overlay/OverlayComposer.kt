@@ -1,83 +1,23 @@
 package com.zaka.livecast.overlay
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
-import org.json.JSONObject
+import android.net.Uri
 import java.io.File
 
-/** Thông số overlay do UI Flutter gửi xuống (JSON). */
-class OverlaySpec(json: String?) {
-    var scoreVisible = false
-    var teamA = "HOME"
-    var teamB = "AWAY"
-    var scoreA = 0
-    var scoreB = 0
-    var scoreX = 0.5f
-    var scoreY = 0.10f
-    var scoreScale = 1f
-
-    var marqueeVisible = false
-    var marqueeText = ""
-    var marqueeSpeed = 120f
-    var marqueeY = 0.90f
-    var marqueeScale = 1f
-
-    var logoVisible = false
-    var logoPath: String? = null
-    var logoX = 0.14f
-    var logoY = 0.12f
-    var logoScale = 1f
-
-    var imageVisible = false
-    var imagePath: String? = null
-    var imageX = 0.5f
-    var imageY = 0.5f
-    var imageScale = 1f
-
-    var videoVisible = false
-    var videoPath: String? = null
-
-    init {
-        if (!json.isNullOrEmpty()) parse(JSONObject(json))
-    }
-
-    private fun parse(o: JSONObject) {
-        scoreVisible = o.optBoolean("scoreVisible", false)
-        teamA = o.optString("teamA", "HOME")
-        teamB = o.optString("teamB", "AWAY")
-        scoreA = o.optInt("scoreA", 0)
-        scoreB = o.optInt("scoreB", 0)
-        scoreX = o.optDouble("scoreX", 0.5).toFloat()
-        scoreY = o.optDouble("scoreY", 0.1).toFloat()
-        scoreScale = o.optDouble("scoreScale", 1.0).toFloat()
-        marqueeVisible = o.optBoolean("marqueeVisible", false)
-        marqueeText = o.optString("marqueeText", "")
-        marqueeSpeed = o.optDouble("marqueeSpeed", 120.0).toFloat()
-        marqueeY = o.optDouble("marqueeY", 0.9).toFloat()
-        marqueeScale = o.optDouble("marqueeScale", 1.0).toFloat()
-        logoVisible = o.optBoolean("logoVisible", false)
-        logoPath = o.optString("logoPath", "").ifEmpty { null }
-        logoX = o.optDouble("logoX", 0.14).toFloat()
-        logoY = o.optDouble("logoY", 0.12).toFloat()
-        logoScale = o.optDouble("logoScale", 1.0).toFloat()
-        imageVisible = o.optBoolean("imageVisible", false)
-        imagePath = o.optString("imagePath", "").ifEmpty { null }
-        imageX = o.optDouble("imageX", 0.5).toFloat()
-        imageY = o.optDouble("imageY", 0.5).toFloat()
-        imageScale = o.optDouble("imageScale", 1.0).toFloat()
-        videoVisible = o.optBoolean("videoVisible", false)
-        videoPath = o.optString("videoPath", "").ifEmpty { null }
-    }
-}
-
-/** Vẽ overlay lên Bitmap cùng độ phân giải khung hình để GL ghép vào video. */
-class OverlayComposer(val width: Int, val height: Int) {
+class OverlayComposer(
+    val width: Int,
+    val height: Int,
+    private val appContext: Context? = null,
+) {
     val bitmap: Bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
     private val canvas = Canvas(bitmap)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -93,15 +33,17 @@ class OverlayComposer(val width: Int, val height: Int) {
     private var marqueeOffset = 0f
 
     fun render(spec: OverlaySpec, dtSeconds: Float) {
-        canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
         if (spec.logoVisible) {
-            val bmp = loadBitmap(spec.logoPath, true)
-            if (bmp != null) drawAt(bmp, spec.logoX, spec.logoY, spec.logoScale, maxFrac = 0.22f)
+            loadBitmap(spec.logoPath, isLogo = true)?.let {
+                drawAt(it, spec.logoX, spec.logoY, spec.logoScale, maxFrac = 0.22f)
+            }
         }
         if (spec.imageVisible) {
-            val bmp = loadBitmap(spec.imagePath, false)
-            if (bmp != null) drawAt(bmp, spec.imageX, spec.imageY, spec.imageScale, maxFrac = 0.6f)
+            loadBitmap(spec.imagePath, isLogo = false)?.let {
+                drawAt(it, spec.imageX, spec.imageY, spec.imageScale, maxFrac = 0.6f)
+            }
         }
         if (spec.scoreVisible) drawScore(spec)
         if (spec.marqueeVisible) drawMarquee(spec, dtSeconds)
@@ -128,19 +70,15 @@ class OverlayComposer(val width: Int, val height: Int) {
         scorePaint.textAlign = Paint.Align.CENTER
         scorePaint.textSize = scoreSize
         val baseY = rect.centerY() + scoreSize * 0.36f
-
-        val scoreText = "${spec.scoreA} : ${spec.scoreB}"
-        canvas.drawText(scoreText, rect.centerX(), baseY, scorePaint)
+        canvas.drawText("${spec.scoreA} : ${spec.scoreB}", rect.centerX(), baseY, scorePaint)
 
         val nameSize = panelH * 0.30f
         scorePaint.textSize = nameSize
         scorePaint.color = Color.argb(230, 255, 255, 255)
-        val nameW = rect.width() * 0.24f
         scorePaint.textAlign = Paint.Align.LEFT
         canvas.drawText(clip(spec.teamA, 10), rect.left + panelW * 0.09f, rect.centerY() + nameSize * 0.34f, scorePaint)
         scorePaint.textAlign = Paint.Align.RIGHT
         canvas.drawText(clip(spec.teamB, 10), rect.right - panelW * 0.03f, rect.centerY() + nameSize * 0.34f, scorePaint)
-        @Suppress("UNUSED_VARIABLE") val nw = nameW
         scorePaint.textAlign = Paint.Align.CENTER
     }
 
@@ -185,14 +123,32 @@ class OverlayComposer(val width: Int, val height: Int) {
 
     private fun loadBitmap(path: String?, isLogo: Boolean): Bitmap? {
         if (path.isNullOrEmpty()) return null
-        if (isLogo && logoLoadedFrom == path) return logoBitmap
-        if (!isLogo && imageLoadedFrom == path) return imageBitmap
+        val cached = if (isLogo) logoBitmap else imageBitmap
+        val cachedFrom = if (isLogo) logoLoadedFrom else imageLoadedFrom
+        if (cached != null && !cached.isRecycled && cachedFrom == path) return cached
+
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val decoded = decodeFromSource(path, opts) ?: return null
+        if (isLogo) {
+            logoBitmap = decoded
+            logoLoadedFrom = path
+        } else {
+            imageBitmap = decoded
+            imageLoadedFrom = path
+        }
+        return decoded
+    }
+
+    private fun decodeFromSource(path: String, opts: BitmapFactory.Options): Bitmap? {
+        if (path.startsWith("content://")) {
+            val resolver = appContext?.contentResolver ?: return null
+            return runCatching {
+                resolver.openInputStream(Uri.parse(path))?.use { BitmapFactory.decodeStream(it, null, opts) }
+            }.getOrNull()
+        }
         val f = File(path)
         if (!f.exists()) return null
-        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-        val bmp = runCatching { BitmapFactory.decodeFile(path, opts) }.getOrNull() ?: return null
-        if (isLogo) { logoBitmap = bmp; logoLoadedFrom = path } else { imageBitmap = bmp; imageLoadedFrom = path }
-        return bmp
+        return runCatching { BitmapFactory.decodeFile(path, opts) }.getOrNull()
     }
 
     fun invalidateAssets() {
