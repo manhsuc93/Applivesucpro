@@ -1,166 +1,84 @@
 package com.zaka.livecast.camera
 
-import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
-import android.content.pm.PackageManager
-import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
-import android.hardware.camera2.params.StreamConfigurationMap
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
-import java.util.concurrent.atomic.AtomicInteger
 
 class Camera2Source(
-    private val context: Context,
-    private val onLog: (String) -> Unit = {},
+    context: Context,
+    private val onLog: (String) -> Unit,
 ) {
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-    private val generation = AtomicInteger(0)
-
-    private var device: CameraDevice? = null
-    private var session: CameraCaptureSession? = null
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
+    private var device: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
     private var surface: Surface? = null
+    private var currentCameraId: String? = null
     private var lastTexture: SurfaceTexture? = null
+    private var lastPreferExternal = false
+    private var lastPreferFront = false
+    private var lastW = 1280
+    private var lastH = 720
+    private var currentZoom = 1.0f
 
-    var currentCameraId: String? = null
-        private set
-    var isExternal = false
-        private set
+    fun rememberTexture(texture: SurfaceTexture) { lastTexture = texture }
 
-    fun hasPermission(): Boolean =
-        context.checkCallingOrSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-
-    fun availableCameras(): List<String> = try {
-        manager.cameraIdList.toList()
-    } catch (_: Exception) {
-        emptyList()
-    }
-
-    private fun pickCamera(preferExternal: Boolean, preferFront: Boolean): String? {
-        val ids = availableCameras()
-        if (ids.isEmpty()) return null
-        var external: String? = null
-        var back: String? = null
-        var front: String? = null
-        for (id in ids) {
-            val ch = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
-            val facing = ch.get(CameraCharacteristics.LENS_FACING)
-            if (facing == CameraCharacteristics.LENS_FACING_EXTERNAL) external = id
-            if (facing == CameraCharacteristics.LENS_FACING_BACK) back = id
-            if (facing == CameraCharacteristics.LENS_FACING_FRONT) front = id
-        }
-        return when {
-            preferExternal && external != null -> external
-            preferFront -> front ?: back ?: ids.first()
-            else -> back ?: front ?: external ?: ids.first()
-        }
-    }
-
+    @SuppressLint("MissingPermission")
     fun start(
         texture: SurfaceTexture,
-        preferExternal: Boolean,
-        preferFront: Boolean,
-        targetWidth: Int,
-        targetHeight: Int,
+        preferExternal: Boolean = false,
+        preferFront: Boolean = false,
+        targetWidth: Int = 1280,
+        targetHeight: Int = 720,
     ): Boolean {
-        if (!hasPermission()) {
-            onLog("chưa có quyền camera")
-            return false
-        }
         stop()
-        val myGen = generation.incrementAndGet()
-        val id = pickCamera(preferExternal, preferFront)
-        if (id == null) {
-            onLog("không tìm thấy camera nào")
+        lastTexture = texture
+        lastPreferExternal = preferExternal
+        lastPreferFront = preferFront
+        lastW = targetWidth
+        lastH = targetHeight
+        val id = pickCameraId(preferExternal, preferFront) ?: run {
+            onLog("không tìm thấy camera phù hợp")
             return false
         }
+        currentCameraId = id
+        val ht = HandlerThread("livecast-cam").also { it.start() }
+        thread = ht
+        handler = Handler(ht.looper)
+
+        val size = chooseSize(id, targetWidth, targetHeight)
+        texture.setDefaultBufferSize(size.width, size.height)
+        val surf = Surface(texture)
+        surface = surf
+
         return try {
-            val ch = manager.getCameraCharacteristics(id)
-            val facing = ch.get(CameraCharacteristics.LENS_FACING)
-            isExternal = facing == CameraCharacteristics.LENS_FACING_EXTERNAL
-            val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) as? StreamConfigurationMap
-            val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
-            val picked = if (sizes != null && sizes.isNotEmpty()) {
-                chooseSize(sizes, targetWidth, targetHeight)
-            } else {
-                Size(1280, 720)
-            }
-            texture.setDefaultBufferSize(picked.width, picked.height)
-            val s = Surface(texture)
-            if (!s.isValid) {
-                s.release()
-                onLog("Surface camera không hợp lệ")
-                return false
-            }
-            surface = s
-            lastTexture = texture
-
-            val ht = HandlerThread("livecast-camera").also { it.start() }
-            thread = ht
-            val h = Handler(ht.looper)
-            handler = h
-            currentCameraId = id
-
-            val stateCallback = object : CameraDevice.StateCallback() {
-                override fun onOpened(camera: CameraDevice) {
-                    if (generation.get() != myGen || !s.isValid) {
-                        runCatching { camera.close() }
-                        return
-                    }
-                    device = camera
-                    try {
-                        val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                            addTarget(s)
-                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                        }.build()
-                        camera.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
-                            override fun onConfigured(sess: CameraCaptureSession) {
-                                if (generation.get() != myGen || !s.isValid) {
-                                    runCatching { sess.close() }
-                                    return
-                                }
-                                session = sess
-                                try {
-                                    sess.setRepeatingRequest(req, null, h)
-                                    onLog(if (isExternal) "đã mở nguồn HDMI/UVC ($id)" else "đã mở camera $id")
-                                } catch (e: Exception) {
-                                    onLog("không chạy được preview: ${e.message ?: ""}")
-                                }
-                            }
-
-                            override fun onConfigureFailed(sess: CameraCaptureSession) {
-                                onLog("cấu hình phiên camera thất bại")
-                            }
-                        }, h)
-                    } catch (e: Exception) {
-                        onLog("tạo capture request lỗi: ${e.message ?: ""}")
-                    }
+            manager.openCamera(id, object : CameraDevice.StateCallback() {
+                override fun onOpened(cam: CameraDevice) {
+                    device = cam
+                    createSession(cam, surf)
                 }
-
-                override fun onDisconnected(camera: CameraDevice) {
-                    runCatching { camera.close() }
-                    if (generation.get() == myGen) device = null
-                    onLog("camera bị ngắt")
+                override fun onDisconnected(cam: CameraDevice) {
+                    cam.close()
+                    device = null
                 }
-
-                override fun onError(camera: CameraDevice, error: Int) {
-                    runCatching { camera.close() }
-                    if (generation.get() == myGen) device = null
-                    onLog("camera lỗi $error")
+                override fun onError(cam: CameraDevice, error: Int) {
+                    cam.close()
+                    device = null
+                    onLog("camera lỗi: $error")
                 }
-            }
-            manager.openCamera(id, stateCallback, h)
+            }, handler)
             true
         } catch (e: Exception) {
             onLog("mở camera lỗi: ${e.message ?: ""}")
@@ -168,54 +86,115 @@ class Camera2Source(
         }
     }
 
-    fun switchToNext(targetWidth: Int = 1280, targetHeight: Int = 720): Boolean {
-        val ids = availableCameras()
-        if (ids.size < 2) return false
-        val idx = ids.indexOf(currentCameraId)
-        val next = ids[(idx + 1) % ids.size]
-        val ch = runCatching { manager.getCameraCharacteristics(next) }.getOrNull()
-        val front = ch?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
-        val ext = ch?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_EXTERNAL
-        val tex = lastTexture ?: return false
-        return start(tex, preferExternal = ext, preferFront = front, targetWidth = targetWidth, targetHeight = targetHeight)
+    fun setZoom(ratio: Float): Boolean {
+        val camId = currentCameraId ?: return false
+        val dev = device ?: return false
+        val sess = session ?: return false
+        val h = handler ?: return false
+        val surf = surface ?: return false
+        val ch = runCatching { manager.getCameraCharacteristics(camId) }.getOrNull() ?: return false
+
+        return try {
+            val reqBuilder = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                addTarget(surf)
+                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val range = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                val clamped = if (range != null) ratio.coerceIn(range.lower, range.upper) else ratio.coerceIn(1f, 8f)
+                reqBuilder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
+                currentZoom = clamped
+            } else {
+                val rect = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return false
+                val z = ratio.coerceIn(1f, 6f)
+                val cropW = (rect.width() / z).toInt()
+                val cropH = (rect.height() / z).toInt()
+                val cropX = (rect.width() - cropW) / 2
+                val cropY = (rect.height() - cropH) / 2
+                reqBuilder.set(CaptureRequest.SCALER_CROP_REGION, Rect(cropX, cropY, cropX + cropW, cropY + cropH))
+                currentZoom = z
+            }
+            sess.setRepeatingRequest(reqBuilder.build(), null, h)
+            true
+        } catch (e: Exception) {
+            onLog("setZoom lỗi: ${e.message ?: ""}")
+            false
+        }
     }
 
-    fun rememberTexture(t: SurfaceTexture) { lastTexture = t }
+    fun switchToNext(targetWidth: Int = lastW, targetHeight: Int = lastH): Boolean {
+        val tex = lastTexture ?: return false
+        val nextFront = !lastPreferFront
+        return start(tex, preferExternal = false, preferFront = nextFront, targetWidth = targetWidth, targetHeight = targetHeight)
+    }
 
-    private fun chooseSize(sizes: Array<Size>, w: Int, h: Int): Size {
-        val safeW = if (w > 0) w else 1280
-        val safeH = if (h > 0) h else 720
-        val target = safeW.toLong() * safeH.toLong()
-        var best = sizes.first()
-        var bestDiff = Long.MAX_VALUE
-        for (s in sizes) {
-            if (s.width <= 0 || s.height <= 0) continue
-            val aspectOkay = kotlin.math.abs(s.width.toFloat() / s.height - safeW.toFloat() / safeH) < 0.12f
-            val diff = kotlin.math.abs(s.width.toLong() * s.height - target) + if (aspectOkay) 0 else Long.MAX_VALUE / 4
-            if (diff < bestDiff) { bestDiff = diff; best = s }
+    private fun createSession(cam: CameraDevice, surf: Surface) {
+        val h = handler ?: return
+        try {
+            @Suppress("DEPRECATION")
+            cam.createCaptureSession(listOf(surf), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(sess: CameraCaptureSession) {
+                    session = sess
+                    val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                        addTarget(surf)
+                        set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                        set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                    }
+                    sess.setRepeatingRequest(req.build(), null, h)
+                    if (currentZoom > 1.01f) {
+                        setZoom(currentZoom)
+                    }
+                }
+                override fun onConfigureFailed(sess: CameraCaptureSession) {
+                    onLog("cấu hình camera session thất bại")
+                }
+            }, h)
+        } catch (e: Exception) {
+            onLog("tạo session lỗi: ${e.message ?: ""}")
         }
-        return best
+    }
+
+    private fun pickCameraId(preferExternal: Boolean, preferFront: Boolean): String? {
+        val ids = manager.cameraIdList
+        if (preferExternal) {
+            ids.firstOrNull { id ->
+                val ch = manager.getCameraCharacteristics(id)
+                ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_EXTERNAL
+            }?.let { return it }
+        }
+        val targetFacing = if (preferFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        ids.firstOrNull { id ->
+            val ch = manager.getCameraCharacteristics(id)
+            ch.get(CameraCharacteristics.LENS_FACING) == targetFacing
+        }?.let { return it }
+        return ids.firstOrNull()
+    }
+
+    private fun chooseSize(id: String, targetW: Int, targetH: Int): Size {
+        val ch = manager.getCameraCharacteristics(id)
+        val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val sizes = map?.getOutputSizes(SurfaceTexture::class.java) ?: return Size(targetW, targetH)
+        val wantW = maxOf(targetW, targetH)
+        val wantH = minOf(targetW, targetH)
+        return sizes.minByOrNull { s ->
+            val dw = kotlin.math.abs(s.width - wantW)
+            val dh = kotlin.math.abs(s.height - wantH)
+            dw + dh
+        } ?: Size(wantW, wantH)
     }
 
     fun stop() {
-        generation.incrementAndGet()
-        runCatching { session?.stopRepeating() }
         runCatching { session?.close() }
         session = null
         runCatching { device?.close() }
         device = null
         runCatching { surface?.release() }
         surface = null
-        val oldThread = thread
+        runCatching { thread?.quitSafely() }
         thread = null
         handler = null
-        runCatching {
-            oldThread?.quitSafely()
-            oldThread?.join(250)
-        }
-        currentCameraId = null
     }
-
-    @Suppress("unused")
-    private fun logFormat(f: Int) = ImageFormat.YUV_420_888 == f
 }
