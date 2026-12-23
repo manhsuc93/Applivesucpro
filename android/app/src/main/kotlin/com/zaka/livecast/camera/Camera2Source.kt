@@ -35,6 +35,16 @@ class Camera2Source(
 
     fun rememberTexture(texture: SurfaceTexture) { lastTexture = texture }
 
+    fun hasExternalCamera(): Boolean {
+        return runCatching {
+            manager.cameraIdList.any { id ->
+                val ch = manager.getCameraCharacteristics(id)
+                val facing = ch.get(CameraCharacteristics.LENS_FACING)
+                facing == CameraCharacteristics.LENS_FACING_EXTERNAL || isLikelyExternalId(id, ch)
+            }
+        }.getOrDefault(false)
+    }
+
     @SuppressLint("MissingPermission")
     fun start(
         texture: SurfaceTexture,
@@ -49,10 +59,19 @@ class Camera2Source(
         lastPreferFront = preferFront
         lastW = targetWidth
         lastH = targetHeight
-        val id = pickCameraId(preferExternal, preferFront) ?: run {
-            onLog("không tìm thấy camera phù hợp")
-            return false
+
+        val id = if (preferExternal) {
+            pickExternalCameraId() ?: run {
+                onLog("HDMI/UVC: không tìm thấy camera ngoài qua Camera2 (cần USB/UVC)")
+                return false
+            }
+        } else {
+            pickInternalCameraId(preferFront) ?: run {
+                onLog("không tìm thấy camera trong máy")
+                return false
+            }
         }
+
         currentCameraId = id
         val ht = HandlerThread("livecast-cam").also { it.start() }
         thread = ht
@@ -126,6 +145,10 @@ class Camera2Source(
 
     fun switchToNext(targetWidth: Int = lastW, targetHeight: Int = lastH): Boolean {
         val tex = lastTexture ?: return false
+        if (lastPreferExternal) {
+            onLog("đang dùng nguồn HDMI/UVC, không đổi sang camera máy")
+            return false
+        }
         val nextFront = !lastPreferFront
         return start(tex, preferExternal = false, preferFront = nextFront, targetWidth = targetWidth, targetHeight = targetHeight)
     }
@@ -157,20 +180,34 @@ class Camera2Source(
         }
     }
 
-    private fun pickCameraId(preferExternal: Boolean, preferFront: Boolean): String? {
+    private fun pickExternalCameraId(): String? {
         val ids = manager.cameraIdList
-        if (preferExternal) {
-            ids.firstOrNull { id ->
-                val ch = manager.getCameraCharacteristics(id)
-                ch.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_EXTERNAL
-            }?.let { return it }
+        return ids.firstOrNull { id ->
+            val ch = manager.getCameraCharacteristics(id)
+            val facing = ch.get(CameraCharacteristics.LENS_FACING)
+            facing == CameraCharacteristics.LENS_FACING_EXTERNAL || isLikelyExternalId(id, ch)
+        }
+    }
+
+    private fun pickInternalCameraId(preferFront: Boolean): String? {
+        val ids = manager.cameraIdList.filter { id ->
+            val ch = manager.getCameraCharacteristics(id)
+            val facing = ch.get(CameraCharacteristics.LENS_FACING)
+            facing != CameraCharacteristics.LENS_FACING_EXTERNAL && !isLikelyExternalId(id, ch)
         }
         val targetFacing = if (preferFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
         ids.firstOrNull { id ->
-            val ch = manager.getCameraCharacteristics(id)
-            ch.get(CameraCharacteristics.LENS_FACING) == targetFacing
+            manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
         }?.let { return it }
         return ids.firstOrNull()
+    }
+
+    private fun isLikelyExternalId(id: String, ch: CameraCharacteristics): Boolean {
+        val level = ch.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)
+        return id.startsWith("usb", ignoreCase = true) ||
+            id.contains("uvc", ignoreCase = true) ||
+            id.contains("ext", ignoreCase = true) ||
+            (level == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_EXTERNAL)
     }
 
     private fun chooseSize(id: String, targetW: Int, targetH: Int): Size {
