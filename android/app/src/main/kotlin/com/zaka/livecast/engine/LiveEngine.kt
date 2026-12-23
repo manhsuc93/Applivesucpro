@@ -1,6 +1,8 @@
 package com.zaka.livecast.engine
 
 import android.content.Context
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Handler
@@ -241,6 +243,19 @@ class LiveEngine(
         }
     }
 
+    private fun detectUsbUvcDevices(): List<String> {
+        val usb = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
+        return usb.deviceList.values.mapNotNull { dev: UsbDevice ->
+            val hasVideoInterface = (0 until dev.interfaceCount).any { idx ->
+                val iface = dev.getInterface(idx)
+                // USB Video Class (UVC) = 14 (0x0E)
+                iface.interfaceClass == 14 ||
+                    (iface.interfaceClass == 239 && iface.interfaceSubclass == 2)
+            }
+            if (hasVideoInterface) "${dev.productName ?: dev.deviceName} (vid=${dev.vendorId},pid=${dev.productId})" else null
+        }
+    }
+
     fun startPreview(source: String): Boolean {
         currentSource = source
         useIngest = source == "rtmp"
@@ -253,10 +268,47 @@ class LiveEngine(
             return false
         }
         camera?.rememberTexture(st)
+
+        val isExternalSource = source == "hdmi" || source == "uvc"
+        if (isExternalSource) {
+            val usbDevices = detectUsbUvcDevices()
+            if (usbDevices.isNotEmpty()) {
+                onLog("phát hiện thiết bị USB/UVC: ${usbDevices.joinToString(", ")}")
+            }
+            val camHasExt = camera?.hasExternalCamera() == true
+            if (!camHasExt) {
+                camera?.stop()
+                previewing = false
+                val msg = if (usbDevices.isNotEmpty()) {
+                    "Đã thấy UVC qua USB nhưng Camera2 không lộ thiết bị ngoài — cần driver UVCCamera riêng"
+                } else {
+                    "Chưa kết nối thẻ HDMI/UVC qua cổng USB OTG"
+                }
+                lastError = msg
+                onLog(msg)
+                pushStats()
+                return false
+            }
+            lastError = null
+            previewing = true
+            val ok = camera?.start(
+                st,
+                preferExternal = true,
+                preferFront = false,
+                targetWidth = config.width,
+                targetHeight = config.height,
+            ) ?: false
+            if (ok) {
+                c.setSourceSize(maxOf(previewW, previewH), minOf(previewW, previewH))
+            }
+            return ok
+        }
+
+        lastError = null
         previewing = true
         val ok = camera?.start(
             st,
-            preferExternal = source == "hdmi",
+            preferExternal = false,
             preferFront = false,
             targetWidth = config.width,
             targetHeight = config.height,
@@ -272,7 +324,13 @@ class LiveEngine(
         previewing = false
     }
 
-    fun switchCamera(): Boolean = camera?.switchToNext(config.width, config.height) ?: false
+    fun switchCamera(): Boolean {
+        if (currentSource == "hdmi" || currentSource == "uvc") {
+            onLog("đang ở nguồn HDMI/UVC, không chuyển sang camera trong máy")
+            return false
+        }
+        return camera?.switchToNext(config.width, config.height) ?: false
+    }
 
     fun setZoom(zoom: Float): Boolean = camera?.setZoom(zoom) ?: false
 
