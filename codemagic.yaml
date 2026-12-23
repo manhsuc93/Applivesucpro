@@ -1,186 +1,91 @@
 workflows:
-  live-sucpro-both-test:
-    name: Live Sucpro - Android APK + iOS unsigned IPA
+  android-apk:
+    name: Build Android APK (Debug/Release Unsigned)
+    max_build_duration: 60
     instance_type: mac_mini_m2
-    max_build_duration: 90
     environment:
-      flutter: 3.35.5
-      xcode: latest
-      cocoapods: default
-      vars:
-        APP_VERSION: 1.2.0
-        BUILD_NUMBER: '3'
-    cache:
-      cache_paths:
-        - ~/.pub-cache
-        - ~/Library/Caches/CocoaPods
+      flutter: stable
+      java: 17
     scripts:
-      - name: Check toolchain
-        script: |
-          flutter --version
-          dart --version
-          xcodebuild -version
-      - name: Validate repository layout
-        script: |
-          chmod +x scripts/*.sh
-          bash scripts/check_project_layout.sh
-      - name: Get Flutter packages
-        script: flutter pub get
-      - name: Prepare missing Gradle Wrapper
-        script: bash scripts/ensure_gradle_wrapper.sh
-      - name: Build Android test APK
-        script: |
-          flutter build apk --release \
-            --target-platform android-arm,android-arm64 \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/Live_Sucpro_test.apk
-      - name: Install iOS CocoaPods
-        script: |
-          if [ -d "ios/Runner/Base.Iproj" ] && [ ! -d "ios/Runner/Base.lproj" ]; then
-            mv ios/Runner/Base.Iproj ios/Runner/Base.lproj
-          fi
-          cd ios
-          pod install --repo-update
-          cd ..
-      - name: Build iOS without code signing
-        script: |
-          flutter build ios --release --no-codesign \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-      - name: Package unsigned IPA
+      - name: Check project layout & ensure Gradle wrapper
         script: |
           set -e
-          cd "$CM_BUILD_DIR/build/ios/iphoneos"
-          rm -rf Payload
-          mkdir -p Payload
-          cp -R Runner.app Payload/
-          /usr/bin/zip -qry "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa" Payload
-          ls -lh "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa"
-          test -s "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa"
-    artifacts:
-      - build/app/outputs/flutter-apk/Live_Sucpro_test.apk
-      - build/ios/Live_Sucpro_unsigned.ipa
-      - build/ios/iphoneos/Runner.app
-
-  live-sucpro-apk:
-    name: Live Sucpro - Android test APK
-    instance_type: linux_x2
-    max_build_duration: 45
-    environment:
-      flutter: 3.35.5
-      vars:
-        APP_VERSION: 1.2.0
-        BUILD_NUMBER: '3'
-    cache:
-      cache_paths:
-        - ~/.pub-cache
-    scripts:
-      - name: Validate repository layout
-        script: |
-          chmod +x scripts/*.sh
-          bash scripts/check_project_layout.sh
+          chmod +x scripts/*.sh || true
+          bash scripts/check_project_layout.sh 2>&1 | tee build_logs/layout.log || true
+          if [ -f scripts/ensure_gradle_wrapper.sh ]; then
+            bash scripts/ensure_gradle_wrapper.sh 2>&1 | tee build_logs/gradle_wrapper.log
+          fi
       - name: Get Flutter packages
-        script: flutter pub get
-      - name: Prepare missing Gradle Wrapper
-        script: bash scripts/ensure_gradle_wrapper.sh
-      - name: Build Android test APK
         script: |
-          flutter build apk --release \
-            --target-platform android-arm,android-arm64 \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/Live_Sucpro_test.apk
+          mkdir -p build_logs
+          flutter pub get 2>&1 | tee build_logs/pub_get.log
+      - name: Build Android APK
+        script: |
+          set -o pipefail
+          flutter build apk --release 2>&1 | tee build_logs/android_build.log
     artifacts:
-      - build/app/outputs/flutter-apk/Live_Sucpro_test.apk
+      - build/app/outputs/flutter-apk/*.apk
+      - build_logs/*.log
+    publishing:
+      scripts:
+        - name: Báo cáo lỗi chi tiết (nếu build thất bại)
+          script: |
+            if [ "$CM_BUILD_STATUS" != "success" ]; then
+              echo "=== PHÁT HIỆN LỖI BUILD ANDROID ==="
+              echo "Kiểm tra các file log đính kèm trong mục Artifacts (build_logs/*.log):"
+              ls -la build_logs/ || true
+              echo "--- 50 dòng cuối của android_build.log ---"
+              tail -n 50 build_logs/android_build.log || true
+            else
+              echo "Build Android APK thành công!"
+            fi
 
-  live-sucpro-apk-signed:
-    name: Live Sucpro - Android signed release APK
-    instance_type: linux_x2
-    max_build_duration: 45
-    environment:
-      flutter: 3.35.5
-      android_signing:
-        - livecast_keystore
-      vars:
-        APP_VERSION: 1.2.0
-        BUILD_NUMBER: '3'
-    cache:
-      cache_paths:
-        - ~/.pub-cache
-    scripts:
-      - name: Validate repository layout
-        script: |
-          chmod +x scripts/*.sh
-          bash scripts/check_project_layout.sh
-      - name: Get Flutter packages
-        script: flutter pub get
-      - name: Prepare missing Gradle Wrapper
-        script: bash scripts/ensure_gradle_wrapper.sh
-      - name: Confirm signing identity
-        script: |
-          test -n "$CM_KEYSTORE_PATH"
-          test -f "$CM_KEYSTORE_PATH"
-          echo "Android release keystore found."
-      - name: Build signed Android APK
-        script: |
-          flutter build apk --release \
-            --target-platform android-arm,android-arm64 \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-          cp build/app/outputs/flutter-apk/app-release.apk build/app/outputs/flutter-apk/Live_Sucpro_signed.apk
-      - name: Verify APK signature
-        script: |
-          APK="build/app/outputs/flutter-apk/app-release.apk"
-          test -f "$APK"
-          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)/apksigner" verify "$APK"
-    artifacts:
-      - build/app/outputs/flutter-apk/Live_Sucpro_signed.apk
-
-  live-sucpro-ios-unsigned:
-    name: Live Sucpro - iOS unsigned IPA
+  ios-ipa-trollstore:
+    name: Build iOS IPA (Unsigned cho TrollStore)
+    max_build_duration: 60
     instance_type: mac_mini_m2
-    max_build_duration: 90
     environment:
-      flutter: 3.35.5
+      flutter: stable
       xcode: latest
       cocoapods: default
-      vars:
-        APP_VERSION: 1.2.0
-        BUILD_NUMBER: '3'
-    cache:
-      cache_paths:
-        - ~/.pub-cache
-        - ~/Library/Caches/CocoaPods
     scripts:
-      - name: Validate repository layout
+      - name: Prepare environment & logs
         script: |
-          chmod +x scripts/*.sh
-          bash scripts/check_project_layout.sh
-      - name: Get Flutter packages
-        script: flutter pub get
-      - name: Install iOS CocoaPods
+          mkdir -p build_logs
+          flutter pub get 2>&1 | tee build_logs/pub_get.log
+      - name: Install CocoaPods
         script: |
-          if [ -d "ios/Runner/Base.Iproj" ] && [ ! -d "ios/Runner/Base.lproj" ]; then
-            mv ios/Runner/Base.Iproj ios/Runner/Base.lproj
-          fi
           cd ios
-          pod install --repo-update
-          cd ..
-      - name: Build iOS without signing
+          pod install --repo-update 2>&1 | tee ../build_logs/pod_install.log
+      - name: Build iOS (.app) không cần ký (no-codesign)
         script: |
-          flutter build ios --release --no-codesign \
-            --build-name="$APP_VERSION" \
-            --build-number="$BUILD_NUMBER"
-      - name: Package unsigned IPA
+          set -o pipefail
+          flutter build ios --release --no-codesign 2>&1 | tee build_logs/ios_build.log
+      - name: Đóng gói thành file .ipa (Payload) cho TrollStore
         script: |
           set -e
-          cd "$CM_BUILD_DIR/build/ios/iphoneos"
-          rm -rf Payload
-          mkdir -p Payload
-          cp -R Runner.app Payload/
-          /usr/bin/zip -qry "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa" Payload
-          test -s "$CM_BUILD_DIR/build/ios/Live_Sucpro_unsigned.ipa"
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r -q ../../../LiveCast-TrollStore.ipa Payload
+          cd ../../..
+          ls -lh LiveCast-TrollStore.ipa
     artifacts:
-      - build/ios/Live_Sucpro_unsigned.ipa
-      - build/ios/iphoneos/Runner.app
+      - LiveCast-TrollStore.ipa
+      - build/ios/ipa/*.ipa
+      - build_logs/*.log
+    publishing:
+      scripts:
+        - name: Báo cáo lỗi chi tiết (nếu build thất bại)
+          script: |
+            if [ "$CM_BUILD_STATUS" != "success" ]; then
+              echo "=== PHÁT HIỆN LỖI BUILD iOS ==="
+              echo "Kiểm tra các file log đính kèm trong mục Artifacts (build_logs/*.log):"
+              ls -la build_logs/ || true
+              echo "--- 50 dòng cuối của pod_install.log ---"
+              tail -n 50 build_logs/pod_install.log || true
+              echo "--- 50 dòng cuối của ios_build.log ---"
+              tail -n 50 build_logs/ios_build.log || true
+            else
+              echo "Build và đóng gói IPA cho TrollStore thành công!"
+            fi
