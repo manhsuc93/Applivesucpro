@@ -177,6 +177,7 @@ class LiveEngine(
                 val c = GlCompositor()
                 if (c.init(surface, null, previewW, previewH)) {
                     c.setViewport(previewW, previewH)
+                    c.setSourceSize(previewW, previewH)
                     compositor = c
                     overlayComposer = OverlayComposer(config.width, config.height)
                     renderOverlayFrame(0f)
@@ -186,6 +187,7 @@ class LiveEngine(
                 }
             } else {
                 compositor?.setViewport(previewW, previewH)
+                compositor?.setSourceSize(previewW, previewH)
             }
         }
     }
@@ -252,13 +254,17 @@ class LiveEngine(
         }
         camera?.rememberTexture(st)
         previewing = true
-        return camera?.start(
+        val ok = camera?.start(
             st,
             preferExternal = source == "hdmi",
             preferFront = false,
             targetWidth = config.width,
             targetHeight = config.height,
         ) ?: false
+        if (ok) {
+            c.setSourceSize(previewW, previewH)
+        }
+        return ok
     }
 
     fun stopPreview() {
@@ -343,6 +349,7 @@ class LiveEngine(
             try {
                 val w = if (config.landscape) config.width else config.height
                 val h = if (config.landscape) config.height else config.width
+                compositor?.setSourceSize(w, h)
                 val enc = H264Encoder(
                     w, h, config.fps, config.videoBitrate,
                     onConfig = { sps, pps -> publisher?.sendVideoConfig(sps, pps) },
