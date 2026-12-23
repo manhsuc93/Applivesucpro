@@ -11,8 +11,77 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import org.json.JSONObject
 import java.io.File
 
+/** Thông số overlay do UI Flutter gửi xuống (JSON). */
+class OverlaySpec(json: String?) {
+    var scoreVisible = false
+    var teamA = "HOME"
+    var teamB = "AWAY"
+    var scoreA = 0
+    var scoreB = 0
+    var scoreX = 0.5f
+    var scoreY = 0.10f
+    var scoreScale = 1f
+
+    var marqueeVisible = false
+    var marqueeText = ""
+    var marqueeSpeed = 120f
+    var marqueeY = 0.90f
+    var marqueeScale = 1f
+
+    var logoVisible = false
+    var logoPath: String? = null
+    var logoX = 0.14f
+    var logoY = 0.12f
+    var logoScale = 1f
+
+    var imageVisible = false
+    var imagePath: String? = null
+    var imageX = 0.5f
+    var imageY = 0.5f
+    var imageScale = 1f
+
+    var videoVisible = false
+    var videoPath: String? = null
+
+    init {
+        if (!json.isNullOrEmpty()) {
+            runCatching { parse(JSONObject(json)) }
+        }
+    }
+
+    private fun parse(o: JSONObject) {
+        scoreVisible = o.optBoolean("scoreVisible", false)
+        teamA = o.optString("teamA", "HOME")
+        teamB = o.optString("teamB", "AWAY")
+        scoreA = o.optInt("scoreA", 0)
+        scoreB = o.optInt("scoreB", 0)
+        scoreX = o.optDouble("scoreX", 0.5).toFloat()
+        scoreY = o.optDouble("scoreY", 0.1).toFloat()
+        scoreScale = o.optDouble("scoreScale", 1.0).toFloat()
+        marqueeVisible = o.optBoolean("marqueeVisible", false)
+        marqueeText = o.optString("marqueeText", "")
+        marqueeSpeed = o.optDouble("marqueeSpeed", 120.0).toFloat()
+        marqueeY = o.optDouble("marqueeY", 0.9).toFloat()
+        marqueeScale = o.optDouble("marqueeScale", 1.0).toFloat()
+        logoVisible = o.optBoolean("logoVisible", false)
+        logoPath = o.optString("logoPath", "").ifEmpty { null }
+        logoX = o.optDouble("logoX", 0.14).toFloat()
+        logoY = o.optDouble("logoY", 0.12).toFloat()
+        logoScale = o.optDouble("logoScale", 1.0).toFloat()
+        imageVisible = o.optBoolean("imageVisible", false)
+        imagePath = o.optString("imagePath", "").ifEmpty { null }
+        imageX = o.optDouble("imageX", 0.5).toFloat()
+        imageY = o.optDouble("imageY", 0.5).toFloat()
+        imageScale = o.optDouble("imageScale", 1.0).toFloat()
+        videoVisible = o.optBoolean("videoVisible", false)
+        videoPath = o.optString("videoPath", "").ifEmpty { null }
+    }
+}
+
+/** Vẽ overlay lên Bitmap cùng độ phân giải khung hình để GL ghép vào video. */
 class OverlayComposer(
     val width: Int,
     val height: Int,
@@ -36,14 +105,12 @@ class OverlayComposer(
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
 
         if (spec.logoVisible) {
-            loadBitmap(spec.logoPath, isLogo = true)?.let {
-                drawAt(it, spec.logoX, spec.logoY, spec.logoScale, maxFrac = 0.22f)
-            }
+            val bmp = loadBitmap(spec.logoPath, isLogo = true)
+            if (bmp != null) drawAt(bmp, spec.logoX, spec.logoY, spec.logoScale, maxFrac = 0.22f)
         }
         if (spec.imageVisible) {
-            loadBitmap(spec.imagePath, isLogo = false)?.let {
-                drawAt(it, spec.imageX, spec.imageY, spec.imageScale, maxFrac = 0.6f)
-            }
+            val bmp = loadBitmap(spec.imagePath, isLogo = false)
+            if (bmp != null) drawAt(bmp, spec.imageX, spec.imageY, spec.imageScale, maxFrac = 0.6f)
         }
         if (spec.scoreVisible) drawScore(spec)
         if (spec.marqueeVisible) drawMarquee(spec, dtSeconds)
@@ -70,7 +137,9 @@ class OverlayComposer(
         scorePaint.textAlign = Paint.Align.CENTER
         scorePaint.textSize = scoreSize
         val baseY = rect.centerY() + scoreSize * 0.36f
-        canvas.drawText("${spec.scoreA} : ${spec.scoreB}", rect.centerX(), baseY, scorePaint)
+
+        val scoreText = "${spec.scoreA} : ${spec.scoreB}"
+        canvas.drawText(scoreText, rect.centerX(), baseY, scorePaint)
 
         val nameSize = panelH * 0.30f
         scorePaint.textSize = nameSize
@@ -112,7 +181,10 @@ class OverlayComposer(
         var w = maxW
         var h = w / ratio
         val maxH = height * maxFrac * scale
-        if (h > maxH) { h = maxH; w = h * ratio }
+        if (h > maxH) {
+            h = maxH
+            w = h * ratio
+        }
         val cx = xFrac * width
         val cy = yFrac * height
         val dst = Rect((cx - w / 2).toInt(), (cy - h / 2).toInt(), (cx + w / 2).toInt(), (cy + h / 2).toInt())
