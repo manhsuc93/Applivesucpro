@@ -2,6 +2,7 @@ package com.zaka.livecast
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -9,7 +10,6 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.content.Context
 import android.view.View
 
 import io.flutter.plugin.common.BinaryMessenger
@@ -203,7 +203,7 @@ class LiveCastView(
 ) : PlatformView, SurfaceHolder.Callback {
 
     private val surfaceView = SurfaceView(context).apply {
-        holder.addCallback(this)
+        holder.addCallback(this@LiveCastView)
         setZOrderMediaOverlay(false)
     }
 
