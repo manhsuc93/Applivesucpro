@@ -141,7 +141,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _openSettings();
       return;
     }
-    if (_config.source == InputSource.rtmpIn && !_stats.serverRunning) {
+    if (_config.source == live_types.InputSource.rtmpIn && !_stats.serverRunning) {
       final ok = await _bridge.startServer(_config.rtmpInPort);
       if (!ok) {
         _toast('Không mở được cổng ${_config.rtmpInPort} để nhận luồng');
@@ -340,9 +340,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _sourceChip() {
     final label = _config.source.label;
     final color = switch (_config.source) {
-      InputSource.cam => const Color(0xFF3B82F6),
-      InputSource.hdmi => const Color(0xFF8B5CF6),
-      InputSource.rtmpIn => const Color(0xFF10B981),
+      live_types.InputSource.cam => const Color(0xFF3B82F6),
+      live_types.InputSource.hdmi => const Color(0xFF8B5CF6),
+      live_types.InputSource.rtmpIn => const Color(0xFF10B981),
     };
     return InkWell(
       borderRadius: BorderRadius.circular(20),
@@ -359,9 +359,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           children: [
             Icon(
               switch (_config.source) {
-                InputSource.cam => Icons.photo_camera_outlined,
-                InputSource.hdmi => Icons.usb,
-                InputSource.rtmpIn => Icons.download_outlined,
+                live_types.InputSource.cam => Icons.photo_camera_outlined,
+                live_types.InputSource.hdmi => Icons.usb,
+                live_types.InputSource.rtmpIn => Icons.download_outlined,
               },
               size: 13,
               color: color,
@@ -369,7 +369,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(width: 4),
             Text(label,
                 style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
-            if (_config.source == InputSource.rtmpIn && _stats.serverRunning)
+            if (_config.source == live_types.InputSource.rtmpIn && _stats.serverRunning)
               Padding(
                 padding: const EdgeInsets.only(left: 4),
                 child: Text('·${_stats.serverClients}',
@@ -410,7 +410,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _roundBtn(
             icon: Icons.cameraswitch_outlined,
             label: 'Đổi',
-            onTap: _config.source == InputSource.cam
+            onTap: _config.source == live_types.InputSource.cam
                 ? () => _bridge.switchCamera()
                 : () => _toast('Chỉ dùng cho camera trong máy'),
           ),
@@ -556,11 +556,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _toast('Dừng live trước khi đổi nguồn hình');
       return;
     }
-    final order = InputSource.values;
+    final order = live_types.InputSource.values;
     final next = order[(order.indexOf(_config.source) + 1) % order.length];
     setState(() => _config.source = next);
     await _saveConfig();
-    if (next == InputSource.rtmpIn) {
+    if (next == live_types.InputSource.rtmpIn) {
       final ok = await _bridge.startServer(_config.rtmpInPort);
       _toast(ok
           ? 'Đang nhận luồng tại rtmp://<IP-máy-này>:${_config.rtmpInPort}/live'
