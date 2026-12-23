@@ -7,10 +7,6 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 
-/**
- * RTMP publisher tối giản: handshake -> connect -> createStream -> publish,
- * sau đó đẩy FLV tag video (H.264) + audio (AAC).
- */
 class RtmpPublisher(
     private val url: String,
     private val onLog: (String) -> Unit = {},
@@ -28,16 +24,15 @@ class RtmpPublisher(
     private var startTime = 0L
     private val sendLock = Any()
 
-    @Volatile
-    var connected = false
-        private set
-
-    @Volatile
-    private var closed = false
-
+    @Volatile var connected = false; private set
+    @Volatile private var closed = false
     private var readerThread: Thread? = null
 
     fun connect(timeoutMs: Int = 9000): Boolean {
+        if (url.trim().startsWith("rtmps://")) {
+            onLog("Chưa hỗ trợ RTMPS (TLS); vui lòng dùng rtmp://")
+            return false
+        }
         val parsed = parseUrl(url) ?: run {
             onLog("URL RTMP không hợp lệ: $url")
             return false
@@ -60,11 +55,10 @@ class RtmpPublisher(
             reader = r
             writer = w
 
-            w.writeMessage(2, 1, 0, 0, byteArrayOf(0, 0x40, 0, 0)) // chunk size 16384
+            w.writeMessage(2, 1, 0, 0, byteArrayOf(0, 0x40, 0, 0))
             r.applyChunkSize(16384)
             w.applyChunkSize(16384)
 
-            // connect
             val connectPayload = commandPayload("connect", 1.0, listOf(mapOf(
                 "app" to app,
                 "type" to "nonprivate",
@@ -83,7 +77,6 @@ class RtmpPublisher(
                 onLog("server không trả _result cho connect")
             }
 
-            // createStream
             w.writeMessage(3, 20, 0, 0, commandPayload("createStream", 2.0, listOf(null)))
             val res = readCommand(3000, "_result")
             if (res != null) {
@@ -91,7 +84,6 @@ class RtmpPublisher(
                 if (nums.size >= 2) streamId = nums[1].toInt()
             }
 
-            // publish
             w.writeMessage(3, 20, 0, 0, commandPayload("publish", 3.0, listOf(null, streamKey, "live")))
             readCommand(3000, "onStatus")
             startTime = System.currentTimeMillis()
@@ -113,18 +105,11 @@ class RtmpPublisher(
         val c1 = ByteArray(1536)
         java.security.SecureRandom().nextBytes(c1)
         c1[0] = 0; c1[1] = 0; c1[2] = 0; c1[3] = 0
-        out.write(byteArrayOf(3))
-        out.write(c1)
-        out.flush()
-
-        val s0 = ByteArray(1)
-        readFully(inp, s0)
-        val s1 = ByteArray(1536)
-        readFully(inp, s1)
-        val s2 = ByteArray(1536)
-        readFully(inp, s2)
-        out.write(s1) // C2 = S1
-        out.flush()
+        out.write(byteArrayOf(3)); out.write(c1); out.flush()
+        val s0 = ByteArray(1); readFully(inp, s0)
+        val s1 = ByteArray(1536); readFully(inp, s1)
+        val s2 = ByteArray(1536); readFully(inp, s2)
+        out.write(s1); out.flush()
     }
 
     private fun readFully(inp: InputStream, buf: ByteArray) {
@@ -160,8 +145,7 @@ class RtmpPublisher(
                         val v = rd.readValue() ?: break
                         values.add(v)
                     }
-                    val name = values.firstOrNull() as? String
-                    if (name == needle) {
+                    if (values.firstOrNull() as? String == needle) {
                         s.soTimeout = 0
                         return values
                     }
@@ -172,7 +156,7 @@ class RtmpPublisher(
             onLog("chờ $needle quá hạn")
             null
         } finally {
-            try { s.soTimeout = 0 } catch (_: Exception) {}
+            runCatching { s.soTimeout = 0 }
         }
     }
 
@@ -180,9 +164,7 @@ class RtmpPublisher(
         readerThread = Thread {
             val r = reader
             try {
-                while (!closed && r != null) {
-                    r.readMessage()
-                }
+                while (!closed && r != null) r.readMessage()
             } catch (_: Exception) {
                 if (!closed) {
                     connected = false
@@ -211,11 +193,12 @@ class RtmpPublisher(
     }
 
     fun sendVideoConfig(sps: ByteArray, pps: ByteArray) {
+        if (sps.size < 4 || pps.isEmpty()) return
         val bo = ByteArrayOutputStream()
-        bo.write(1) // configurationVersion
-        bo.write(sps[1].toInt() and 0xFF) // AVCProfileIndication
-        bo.write(sps[2].toInt() and 0xFF) // profile_compatibility
-        bo.write(sps[3].toInt() and 0xFF) // AVCLevelIndication
+        bo.write(1)
+        bo.write(sps[1].toInt() and 0xFF)
+        bo.write(sps[2].toInt() and 0xFF)
+        bo.write(sps[3].toInt() and 0xFF)
         bo.write(0xFF)
         bo.write(0xE1)
         bo.write((sps.size ushr 8) and 0xFF); bo.write(sps.size and 0xFF); bo.write(sps)
@@ -225,6 +208,7 @@ class RtmpPublisher(
     }
 
     fun sendAudioConfig(asc: ByteArray) {
+        if (asc.isEmpty()) return
         write(Flv.TYPE_AUDIO, Flv.audioPayload(true, asc), 0)
     }
 
@@ -254,8 +238,8 @@ class RtmpPublisher(
     fun close() {
         closed = true
         connected = false
-        try { readerThread?.interrupt() } catch (_: Exception) {}
-        try { socket?.close() } catch (_: Exception) {}
+        runCatching { readerThread?.interrupt() }
+        runCatching { socket?.close() }
         socket = null
     }
 
@@ -263,7 +247,7 @@ class RtmpPublisher(
 
     private fun parseUrl(raw: String): Parsed? {
         val u = raw.trim()
-        if (!u.startsWith("rtmp://") && !u.startsWith("rtmps://")) return null
+        if (!u.startsWith("rtmp://")) return null
         val rest = u.substringAfter("://")
         val hostPart = rest.substringBefore("/")
         val pathPart = rest.substringAfter("/", "")
