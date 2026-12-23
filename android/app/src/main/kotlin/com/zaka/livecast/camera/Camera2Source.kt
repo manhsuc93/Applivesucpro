@@ -15,21 +15,21 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
+import java.util.concurrent.atomic.AtomicInteger
 
-/**
- * Nguồn hình Camera2. Ưu tiên camera ngoài (UVC capture card) khi chọn nguồn HDMI —
- * trên các máy Android có driver UVC, thiết bị HDMI-USB xuất hiện như camera LENS_FACING_EXTERNAL.
- */
 class Camera2Source(
     private val context: Context,
     private val onLog: (String) -> Unit = {},
 ) {
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val generation = AtomicInteger(0)
+
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var thread: HandlerThread? = null
     private var handler: Handler? = null
     private var surface: Surface? = null
+    private var lastTexture: SurfaceTexture? = null
 
     var currentCameraId: String? = null
         private set
@@ -77,6 +77,7 @@ class Camera2Source(
             return false
         }
         stop()
+        val myGen = generation.incrementAndGet()
         val id = pickCamera(preferExternal, preferFront)
         if (id == null) {
             onLog("không tìm thấy camera nào")
@@ -86,12 +87,22 @@ class Camera2Source(
             val ch = manager.getCameraCharacteristics(id)
             val facing = ch.get(CameraCharacteristics.LENS_FACING)
             isExternal = facing == CameraCharacteristics.LENS_FACING_EXTERNAL
-            val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) as StreamConfigurationMap
-            val sizes = map.getOutputSizes(SurfaceTexture::class.java) ?: arrayOf(Size(1280, 720))
-            val picked = chooseSize(sizes, targetWidth, targetHeight)
+            val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) as? StreamConfigurationMap
+            val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
+            val picked = if (sizes != null && sizes.isNotEmpty()) {
+                chooseSize(sizes, targetWidth, targetHeight)
+            } else {
+                Size(1280, 720)
+            }
             texture.setDefaultBufferSize(picked.width, picked.height)
             val s = Surface(texture)
+            if (!s.isValid) {
+                s.release()
+                onLog("Surface camera không hợp lệ")
+                return false
+            }
             surface = s
+            lastTexture = texture
 
             val ht = HandlerThread("livecast-camera").also { it.start() }
             thread = ht
@@ -101,6 +112,10 @@ class Camera2Source(
 
             val stateCallback = object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
+                    if (generation.get() != myGen || !s.isValid) {
+                        runCatching { camera.close() }
+                        return
+                    }
                     device = camera
                     try {
                         val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
@@ -111,6 +126,10 @@ class Camera2Source(
                         }.build()
                         camera.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(sess: CameraCaptureSession) {
+                                if (generation.get() != myGen || !s.isValid) {
+                                    runCatching { sess.close() }
+                                    return
+                                }
                                 session = sess
                                 try {
                                     sess.setRepeatingRequest(req, null, h)
@@ -130,14 +149,14 @@ class Camera2Source(
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
-                    camera.close()
-                    device = null
+                    runCatching { camera.close() }
+                    if (generation.get() == myGen) device = null
                     onLog("camera bị ngắt")
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
-                    camera.close()
-                    device = null
+                    runCatching { camera.close() }
+                    if (generation.get() == myGen) device = null
                     onLog("camera lỗi $error")
                 }
             }
@@ -149,7 +168,7 @@ class Camera2Source(
         }
     }
 
-    fun switchToNext(): Boolean {
+    fun switchToNext(targetWidth: Int = 1280, targetHeight: Int = 720): Boolean {
         val ids = availableCameras()
         if (ids.size < 2) return false
         val idx = ids.indexOf(currentCameraId)
@@ -158,20 +177,20 @@ class Camera2Source(
         val front = ch?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
         val ext = ch?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_EXTERNAL
         val tex = lastTexture ?: return false
-        return start(tex, preferExternal = ext, preferFront = front, targetWidth = 1280, targetHeight = 720)
+        return start(tex, preferExternal = ext, preferFront = front, targetWidth = targetWidth, targetHeight = targetHeight)
     }
-
-    private var lastTexture: SurfaceTexture? = null
 
     fun rememberTexture(t: SurfaceTexture) { lastTexture = t }
 
     private fun chooseSize(sizes: Array<Size>, w: Int, h: Int): Size {
-        val target = w.toLong() * h.toLong()
+        val safeW = if (w > 0) w else 1280
+        val safeH = if (h > 0) h else 720
+        val target = safeW.toLong() * safeH.toLong()
         var best = sizes.first()
         var bestDiff = Long.MAX_VALUE
         for (s in sizes) {
-            // ưu tiên 16:9 gần độ phân giải mong muốn
-            val aspectOkay = kotlin.math.abs(s.width.toFloat() / s.height - w.toFloat() / h) < 0.12f
+            if (s.width <= 0 || s.height <= 0) continue
+            val aspectOkay = kotlin.math.abs(s.width.toFloat() / s.height - safeW.toFloat() / safeH) < 0.12f
             val diff = kotlin.math.abs(s.width.toLong() * s.height - target) + if (aspectOkay) 0 else Long.MAX_VALUE / 4
             if (diff < bestDiff) { bestDiff = diff; best = s }
         }
@@ -179,16 +198,21 @@ class Camera2Source(
     }
 
     fun stop() {
-        try { session?.stopRepeating() } catch (_: Exception) {}
-        try { session?.close() } catch (_: Exception) {}
+        generation.incrementAndGet()
+        runCatching { session?.stopRepeating() }
+        runCatching { session?.close() }
         session = null
-        try { device?.close() } catch (_: Exception) {}
+        runCatching { device?.close() }
         device = null
-        try { surface?.release() } catch (_: Exception) {}
+        runCatching { surface?.release() }
         surface = null
-        try { thread?.quitSafely() } catch (_: Exception) {}
+        val oldThread = thread
         thread = null
         handler = null
+        runCatching {
+            oldThread?.quitSafely()
+            oldThread?.join(250)
+        }
         currentCameraId = null
     }
 
