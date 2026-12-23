@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-
 import 'dart:ui' show FontFeature;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -21,11 +21,11 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final LiveBridge _bridge = LiveBridge.instance;
 
-  LiveConfig _config = LiveConfig();
+  live_types.LiveConfig _config = live_types.LiveConfig();
   live_types.OverlayState _overlay = live_types.OverlayState();
-  LiveStats _stats = LiveStats.empty;
+  live_types.LiveStats _stats = live_types.LiveStats.empty;
 
-  StreamSubscription<LiveStats>? _statsSub;
+  StreamSubscription<live_types.LiveStats>? _statsSub;
   bool _previewReady = false;
   bool _micOn = true;
   bool _editScore = false;
@@ -70,7 +70,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final cfg = map['config'];
       final ov = map['overlay'];
       if (cfg is Map<String, dynamic>) {
-        _config = LiveConfig(
+        _config = live_types.LiveConfig(
           streamUrl: cfg['streamUrl'] as String? ?? '',
           videoBitrate: (cfg['videoBitrate'] as num?)?.toInt() ?? 2500000,
           audioBitrate: (cfg['audioBitrate'] as num?)?.toInt() ?? 128000,
@@ -78,12 +78,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           height: (cfg['height'] as num?)?.toInt() ?? 720,
           fps: (cfg['fps'] as num?)?.toInt() ?? 30,
           orientation: cfg['orientation'] == 'landscape'
-              ? VideoOrientation.landscape
-              : VideoOrientation.portrait,
+              ? live_types.VideoOrientation.landscape
+              : live_types.VideoOrientation.portrait,
           audioEnabled: cfg['audioEnabled'] as bool? ?? true,
           autoReconnect: cfg['autoReconnect'] as bool? ?? true,
           recordLocal: cfg['recordLocal'] as bool? ?? false,
-          source: InputSourceX.fromKey(cfg['source'] as String?),
+          source: live_types.InputSourceX.fromKey(cfg['source'] as String?),
           rtmpInPort: (cfg['rtmpInPort'] as num?)?.toInt() ?? 1935,
         );
       }
@@ -100,6 +100,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       'config': _config.toJson(),
       'overlay': _overlay.toJson(),
     }));
+  }
+
+  String _formatDuration(int totalSeconds) {
+    final hours = totalSeconds ~/ 3600;
+    final minutes = (totalSeconds % 3600) ~/ 60;
+    final seconds = totalSeconds % 60;
+    final mm = minutes.toString().padLeft(2, '0');
+    final ss = seconds.toString().padLeft(2, '0');
+    if (hours > 0) {
+      final hh = hours.toString().padLeft(2, '0');
+      return '$hh:$mm:$ss';
+    }
+    return '$mm:$ss';
   }
 
   @override
@@ -157,7 +170,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openSettings() async {
-    final updated = await Navigator.of(context).push<LiveConfig>(
+    final updated = await Navigator.of(context).push<live_types.LiveConfig>(
       MaterialPageRoute(builder: (_) => SettingsPage(config: _config)),
     );
     if (updated != null) {
@@ -320,7 +333,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   fontSize: compact ? 11 : 11.5,
                 )),
             const SizedBox(width: 8),
-            Text(formatDuration(_stats.seconds),
+            Text(_formatDuration(_stats.seconds),
                 style: TextStyle(
                   color: Colors.white,
                   fontSize: compact ? 11 : 11.5,
