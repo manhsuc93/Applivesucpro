@@ -135,6 +135,7 @@ class GlCompositor {
         }
         createTextures()
         Matrix.setIdentityM(identity, 0)
+        Matrix.setIdentityM(texMatrix, 0)
         ready = true
         return true
     }
@@ -288,6 +289,14 @@ class GlCompositor {
         viewH = if (h > 0) h else 1
     }
 
+    /** Cập nhật kích thước thực của khung hình nguồn để tính crop đúng tỉ lệ. */
+    fun setSourceSize(w: Int, h: Int) {
+        if (w > 0 && h > 0) {
+            srcW = w
+            srcH = h
+        }
+    }
+
     fun setOverlay(bitmap: Bitmap?) {
         overlayBitmap = bitmap
         overlayDirty = true
@@ -307,11 +316,12 @@ class GlCompositor {
 
     fun draw(useIngest: Boolean, showPip: Boolean) {
         if (!ready) return
-        runCatching {
-            cameraTexture?.updateTexImage()
-            cameraTexture?.getTransformMatrix(texMatrix)
-        }
-        if (useIngest) {
+        if (!useIngest) {
+            runCatching {
+                cameraTexture?.updateTexImage()
+                cameraTexture?.getTransformMatrix(texMatrix)
+            }
+        } else {
             runCatching {
                 ingestTexture?.updateTexImage()
                 ingestTexture?.getTransformMatrix(texMatrix)
@@ -334,7 +344,8 @@ class GlCompositor {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        drawOes(tex, texMatrix, cropScale(srcW, srcH, targetW, targetH))
+        val (sx, sy) = computeCropScale(srcW, srcH, targetW, targetH)
+        drawOes(tex, texMatrix, sx, sy)
 
         if (showPip && pipTexture != null) {
             val m = FloatArray(16)
@@ -350,20 +361,29 @@ class GlCompositor {
         EGL14.eglSwapBuffers(display, target)
     }
 
-    private fun cropScale(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Float {
-        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return 1f
+    /**
+     * Tính hệ số scale (sx, sy) cho center-crop phủ kín khung đích mà không bóp méo.
+     * - Nếu nguồn rộng hơn đích (srcAspect > dstAspect): giữ nguyên sy=1, mở rộng sx = srcAspect / dstAspect.
+     * - Nếu nguồn cao hơn đích (srcAspect < dstAspect): giữ nguyên sx=1, mở rộng sy = dstAspect / srcAspect.
+     */
+    private fun computeCropScale(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Pair<Float, Float> {
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return 1f to 1f
         val srcAspect = srcW.toFloat() / srcH.toFloat()
         val dstAspect = dstW.toFloat() / dstH.toFloat()
-        return if (srcAspect > dstAspect) srcAspect / dstAspect else dstAspect / srcAspect
+        return if (srcAspect > dstAspect) {
+            (srcAspect / dstAspect) to 1f
+        } else {
+            1f to (dstAspect / srcAspect)
+        }
     }
 
-    private fun drawOes(texId: Int, matrix: FloatArray, scale: Float) {
+    private fun drawOes(texId: Int, matrix: FloatArray, sx: Float, sy: Float) {
         GLES20.glUseProgram(oesProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texId)
         GLES20.glUniform1i(uOes, 0)
         GLES20.glUniformMatrix4fv(uMatrixOes, 1, false, matrix, 0)
-        val verts = baseQuad(scaleAxisX(scale), scaleAxisY(scale), 0f, 0f, 1f)
+        val verts = baseQuad(sx, sy, 0f, 0f)
         verts.position(0)
         GLES20.glEnableVertexAttribArray(aPosOes)
         GLES20.glVertexAttribPointer(aPosOes, 2, GLES20.GL_FLOAT, false, 16, verts)
@@ -410,15 +430,17 @@ class GlCompositor {
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 
-    private fun scaleAxisX(scale: Float) = if (scale <= 1f) 1f else 1f / scale
-    private fun scaleAxisY(scale: Float) = if (scale <= 1f) 1f else scale
-
-    private fun baseQuad(sx: Float, sy: Float, ox: Float, oy: Float, alpha: Float): FloatBuffer {
+    /**
+     * Tọa độ UV chuẩn OpenGL (0,0) ở dưới-trái, (1,1) ở trên-phải.
+     * SurfaceTexture.getTransformMatrix(texMatrix) đã bao gồm xoay/lật của cảm biến camera,
+     * nên UV không được đảo ngược trục Y (nếu đảo sẽ làm hình bị lộn ngược).
+     */
+    private fun baseQuad(sx: Float, sy: Float, ox: Float, oy: Float): FloatBuffer {
         val v = floatArrayOf(
-            -sx + ox, -sy + oy, 0f, 1f,
-            sx + ox, -sy + oy, 1f, 1f,
-            -sx + ox, sy + oy, 0f, 0f,
-            sx + ox, sy + oy, 1f, 0f,
+            -sx + ox, -sy + oy, 0f, 0f,
+            sx + ox, -sy + oy, 1f, 0f,
+            -sx + ox, sy + oy, 0f, 1f,
+            sx + ox, sy + oy, 1f, 1f,
         )
         return ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder())
             .asFloatBuffer().apply { put(v); position(0) }
@@ -426,10 +448,10 @@ class GlCompositor {
 
     private fun subQuad(cx: Float, cy: Float, w: Float, h: Float): FloatBuffer {
         val v = floatArrayOf(
-            cx, cy, 0f, 1f,
-            cx + w, cy, 1f, 1f,
-            cx, cy + h, 0f, 0f,
-            cx + w, cy + h, 1f, 0f,
+            cx, cy, 0f, 0f,
+            cx + w, cy, 1f, 0f,
+            cx, cy + h, 0f, 1f,
+            cx + w, cy + h, 1f, 1f,
         )
         return ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder())
             .asFloatBuffer().apply { put(v); position(0) }
