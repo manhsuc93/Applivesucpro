@@ -13,6 +13,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import org.json.JSONObject
 import java.io.File
+import kotlin.math.max
 
 /** Thông số overlay do UI Flutter gửi xuống (JSON). */
 class OverlaySpec(json: String?) {
@@ -199,8 +200,9 @@ class OverlayComposer(
         val cachedFrom = if (isLogo) logoLoadedFrom else imageLoadedFrom
         if (cached != null && !cached.isRecycled && cachedFrom == path) return cached
 
-        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
-        val decoded = decodeFromSource(path, opts) ?: return null
+        val maxDim = if (isLogo) 512 else 1024
+        val decoded = decodeBounded(path, maxDim) ?: return null
+        val prev = cached
         if (isLogo) {
             logoBitmap = decoded
             logoLoadedFrom = path
@@ -208,19 +210,57 @@ class OverlayComposer(
             imageBitmap = decoded
             imageLoadedFrom = path
         }
+        if (prev != null && prev !== decoded && !prev.isRecycled) {
+            runCatching { prev.recycle() }
+        }
         return decoded
     }
 
-    private fun decodeFromSource(path: String, opts: BitmapFactory.Options): Bitmap? {
+    private fun decodeBounded(path: String, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        decodeRaw(path, bounds)
+        val outW = bounds.outWidth
+        val outH = bounds.outHeight
+        if (outW <= 0 || outH <= 0) return null
+
+        var sample = 1
+        while (max(outW / sample, outH / sample) > maxDim) {
+            sample *= 2
+        }
+
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inSampleSize = sample
+        }
+        val bmp = decodeRaw(path, opts) ?: return null
+        val largest = max(bmp.width, bmp.height)
+        if (largest <= maxDim) return bmp
+        val scale = maxDim.toFloat() / largest.toFloat()
+        val scaled = runCatching {
+            Bitmap.createScaledBitmap(
+                bmp,
+                (bmp.width * scale).toInt().coerceAtLeast(1),
+                (bmp.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        }.getOrNull() ?: return bmp
+        if (scaled !== bmp && !bmp.isRecycled) {
+            runCatching { bmp.recycle() }
+        }
+        return scaled
+    }
+
+    private fun decodeRaw(path: String, opts: BitmapFactory.Options): Bitmap? {
         if (path.startsWith("content://")) {
             val resolver = appContext?.contentResolver ?: return null
             return runCatching {
                 resolver.openInputStream(Uri.parse(path))?.use { BitmapFactory.decodeStream(it, null, opts) }
             }.getOrNull()
         }
-        val f = File(path)
+        val normalized = if (path.startsWith("file://")) Uri.parse(path).path ?: path else path
+        val f = File(normalized)
         if (!f.exists()) return null
-        return runCatching { BitmapFactory.decodeFile(path, opts) }.getOrNull()
+        return runCatching { BitmapFactory.decodeFile(normalized, opts) }.getOrNull()
     }
 
     fun invalidateAssets() {
