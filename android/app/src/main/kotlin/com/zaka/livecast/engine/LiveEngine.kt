@@ -136,6 +136,12 @@ class LiveEngine(
 
     private val glReady get() = compositor?.ready == true
 
+    private fun effectiveSize(): Pair<Int, Int> {
+        val maxSide = maxOf(config.width, config.height)
+        val minSide = minOf(config.width, config.height)
+        return if (config.landscape) maxSide to minSide else minSide to maxSide
+    }
+
     private val renderRunnable = object : Runnable {
         override fun run() {
             if (!renderRunning) return
@@ -173,14 +179,21 @@ class LiveEngine(
         previewW = if (width > 0) width else 720
         previewH = if (height > 0) height else 1280
         val rotation = camera?.refreshDisplayRotation() ?: 0
+        val (ow, oh) = effectiveSize()
         gl?.post {
             if (!glReady) {
                 val c = GlCompositor()
                 if (c.init(surface, null, previewW, previewH)) {
                     c.setViewport(previewW, previewH)
-                    c.setSourceSize(previewW, previewH)
+                    c.setCameraRotation(rotation)
+                    val source = camera
+                    if (source?.currentCameraId != null) {
+                        c.setSourceSize(source.sourceWidth, source.sourceHeight)
+                    } else {
+                        c.setSourceSize(previewW, previewH)
+                    }
                     compositor = c
-                    overlayComposer = OverlayComposer(config.width, config.height)
+                    overlayComposer = OverlayComposer(ow, oh)
                     renderOverlayFrame(0f)
                     startRenderLoop()
                 } else {
@@ -191,10 +204,7 @@ class LiveEngine(
                 compositor?.setCameraRotation(rotation)
                 val source = camera
                 if (source?.currentCameraId != null) {
-                    val rotated = rotation == 90 || rotation == 270
-                    val sw = source.sourceWidth
-                    val sh = source.sourceHeight
-                    compositor?.setSourceSize(if (rotated) sh else sw, if (rotated) sw else sh)
+                    compositor?.setSourceSize(source.sourceWidth, source.sourceHeight)
                 }
             }
         }
@@ -214,9 +224,10 @@ class LiveEngine(
 
     private fun renderOverlayFrame(dt: Float) {
         val composer = overlayComposer ?: return
+        val (ow, oh) = effectiveSize()
         val bmp = composer.bitmap
-        if (bmp.width != config.width || bmp.height != config.height) {
-            overlayComposer = OverlayComposer(config.width, config.height)
+        if (bmp.width != ow || bmp.height != oh) {
+            overlayComposer = OverlayComposer(ow, oh)
             overlayComposer?.render(overlaySpec, dt)
         } else {
             composer.render(overlaySpec, dt)
@@ -260,22 +271,20 @@ class LiveEngine(
             onLog("preview chưa sẵn sàng")
             return false
         }
+        val (tw, th) = effectiveSize()
         camera?.rememberTexture(st)
         previewing = true
         val ok = camera?.start(
             st,
             preferExternal = source == "hdmi",
             preferFront = false,
-            targetWidth = config.width,
-            targetHeight = config.height,
+            targetWidth = tw,
+            targetHeight = th,
         ) ?: false
         if (ok) {
-            val source = camera
-            val rotated = source?.displayRotationDegrees == 90 || source?.displayRotationDegrees == 270
-            val sourceW = source?.sourceWidth ?: 1280
-            val sourceH = source?.sourceHeight ?: 720
-            c.setCameraRotation(source?.displayRotationDegrees ?: 0)
-            c.setSourceSize(if (rotated) sourceH else sourceW, if (rotated) sourceW else sourceH)
+            val cam = camera
+            c.setCameraRotation(cam?.displayRotationDegrees ?: 0)
+            c.setSourceSize(cam?.sourceWidth ?: 1280, cam?.sourceHeight ?: 720)
         }
         return ok
     }
@@ -285,7 +294,16 @@ class LiveEngine(
         previewing = false
     }
 
-    fun switchCamera(): Boolean = camera?.switchToNext(config.width, config.height) ?: false
+    fun switchCamera(): Boolean {
+        val (tw, th) = effectiveSize()
+        val ok = camera?.switchToNext(tw, th) ?: false
+        if (ok) {
+            val cam = camera
+            compositor?.setCameraRotation(cam?.displayRotationDegrees ?: 0)
+            compositor?.setSourceSize(cam?.sourceWidth ?: 1280, cam?.sourceHeight ?: 720)
+        }
+        return ok
+    }
 
     private fun startIngestPath(): Boolean {
         val port = ingestPort
@@ -360,10 +378,7 @@ class LiveEngine(
         val latch = java.util.concurrent.CountDownLatch(1)
         g.post {
             try {
-                val w = if (config.landscape) config.width else config.height
-                val h = if (config.landscape) config.height else config.width
-                // Giữ đúng tỉ lệ khung hình camera thực tế; không giả định nguồn đã có
-                // cùng kích thước với video mã hoá (điều này gây crop/zoom quá gần).
+                val (w, h) = effectiveSize()
                 val enc = H264Encoder(
                     w, h, config.fps, config.videoBitrate,
                     onConfig = { sps, pps -> publisher?.sendVideoConfig(sps, pps) },
@@ -400,10 +415,9 @@ class LiveEngine(
         Thread {
             val connected = publisher?.connect() ?: false
             if (connected) {
+                val (mw, mh) = effectiveSize()
                 publisher?.sendMetadata(
-                    if (config.landscape) config.width else config.height,
-                    if (config.landscape) config.height else config.width,
-                    config.fps, config.videoBitrate, config.audioBitrate
+                    mw, mh, config.fps, config.videoBitrate, config.audioBitrate
                 )
                 streaming = true
                 streamStartMs = System.currentTimeMillis()
