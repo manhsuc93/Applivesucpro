@@ -8,6 +8,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import android.view.Surface
 import com.zaka.livecast.rtmp.Flv
@@ -33,12 +34,20 @@ class H264Encoder(
     @Volatile
     private var running = false
 
+    @Volatile
+    private var cachedSps: ByteArray? = null
+
+    @Volatile
+    private var cachedPps: ByteArray? = null
+
     var inputSurface: Surface? = null
         private set
 
     fun start(): Boolean {
         return try {
-            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
+            val w = if (width % 2 == 0) width else width - 1
+            val h = if (height % 2 == 0) height else height - 1
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             format.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
@@ -47,9 +56,18 @@ class H264Encoder(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 format.setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
             }
-            format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
             val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-            c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            try {
+                c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            } catch (_: Exception) {
+                // Fallback khi encoder phần cứng từ chối KEY_MAX_B_FRAMES hoặc BITRATE_MODE_VBR
+                val fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+                fallback.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                fallback.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                fallback.setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+                fallback.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                c.configure(fallback, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            }
             inputSurface = c.createInputSurface()
             c.start()
             codec = c
@@ -62,10 +80,24 @@ class H264Encoder(
         }
     }
 
+    fun sendCachedConfig() {
+        val s = cachedSps
+        val p = cachedPps
+        if (s != null && p != null) {
+            onConfig(s, p)
+        }
+    }
+
+    private fun updateConfig(sps: ByteArray, pps: ByteArray) {
+        cachedSps = sps
+        cachedPps = pps
+        onConfig(sps, pps)
+    }
+
     private fun drainLoop(c: MediaCodec) {
         val info = MediaCodec.BufferInfo()
-        var sps: ByteArray? = null
-        var pps: ByteArray? = null
+        var basePtsUs = -1L
+        var lastPtsUs = 0L
         while (running) {
             try {
                 val idx = c.dequeueOutputBuffer(info, 10000)
@@ -78,24 +110,16 @@ class H264Encoder(
                             val data = ByteArray(info.size)
                             buf.get(data)
                             if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                                val pair = SpsPps.split(data)
-                                if (pair != null) {
-                                    sps = pair.first
-                                    pps = pair.second
-                                    onConfig(pair.first, pair.second)
-                                }
+                                SpsPps.split(data)?.let { (s, p) -> updateConfig(s, p) }
                             } else {
-                                if (sps == null || pps == null) {
-                                    // Một số máy chỉ trả config trong buffer đầu tiên
-                                    val pair = SpsPps.split(data)
-                                    if (pair != null) {
-                                        sps = pair.first
-                                        pps = pair.second
-                                        onConfig(pair.first, pair.second)
-                                    }
+                                if (cachedSps == null || cachedPps == null) {
+                                    SpsPps.split(data)?.let { (s, p) -> updateConfig(s, p) }
                                 }
+                                if (basePtsUs < 0L) basePtsUs = info.presentationTimeUs.coerceAtLeast(0L)
+                                val relPts = (info.presentationTimeUs - basePtsUs).coerceAtLeast(lastPtsUs)
+                                lastPtsUs = relPts
                                 val key = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
-                                onFrame(Flv.annexBToAvcc(data, key), key, info.presentationTimeUs)
+                                onFrame(Flv.annexBToAvcc(data, key), key, relPts)
                             }
                         }
                         c.releaseOutputBuffer(idx, false)
@@ -105,16 +129,12 @@ class H264Encoder(
                         onFormat(f)
                         val csd0 = f.getByteBuffer("csd-0")?.let { dupArray(it) }
                         val csd1 = f.getByteBuffer("csd-1")?.let { dupArray(it) }
-                        if (csd0 != null && csd1 != null) {
-                            val a = SpsPps.split(csd0)
-                            val b = SpsPps.split(csd1)
-                            val s = a?.first ?: b?.first
-                            val p = a?.second ?: b?.second
-                            if (s != null && p != null) {
-                                sps = s
-                                pps = p
-                                onConfig(s, p)
-                            }
+                        val s = csd0?.let { SpsPps.split(it)?.first ?: it }
+                        val p = csd1?.let { SpsPps.split(it)?.second ?: it }
+                        if (s != null && p != null) {
+                            updateConfig(s, p)
+                        } else if (csd0 != null) {
+                            SpsPps.split(csd0)?.let { (sps, pps) -> updateConfig(sps, pps) }
                         }
                     }
                 }
@@ -128,7 +148,7 @@ class H264Encoder(
     fun requestKeyframe() {
         try {
             val c = codec ?: return
-            val params = android.os.Bundle()
+            val params = Bundle()
             params.putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
             c.setParameters(params)
         } catch (_: Exception) {}
@@ -142,6 +162,8 @@ class H264Encoder(
         try { inputSurface?.release() } catch (_: Exception) {}
         inputSurface = null
         codec = null
+        cachedSps = null
+        cachedPps = null
     }
 
     private fun dupArray(bb: ByteBuffer): ByteArray {
@@ -169,6 +191,9 @@ class AacEncoder(
 
     @Volatile
     private var running = false
+
+    @Volatile
+    private var cachedAsc: ByteArray? = null
 
     fun start(): Boolean {
         return try {
@@ -202,10 +227,15 @@ class AacEncoder(
         }
     }
 
+    fun sendCachedConfig() {
+        cachedAsc?.let { onConfig(it) }
+    }
+
     private fun loop(c: MediaCodec, r: AudioRecord, bufSize: Int) {
         val pcm = ByteArray(bufSize)
         val info = MediaCodec.BufferInfo()
         var pts: Long = 0
+        var basePtsUs = -1L
         val bytesPerUs = sampleRate.toLong() * 2L / 1_000_000.0
         while (running) {
             try {
@@ -222,7 +252,15 @@ class AacEncoder(
                 }
                 var outIdx = c.dequeueOutputBuffer(info, 0)
                 if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    onFormat(c.outputFormat)
+                    val fmt = c.outputFormat
+                    onFormat(fmt)
+                    fmt.getByteBuffer("csd-0")?.let { csd ->
+                        val b = csd.duplicate()
+                        val asc = ByteArray(b.remaining())
+                        b.get(asc)
+                        cachedAsc = asc
+                        onConfig(asc)
+                    }
                     outIdx = c.dequeueOutputBuffer(info, 0)
                 }
                 while (outIdx >= 0) {
@@ -233,9 +271,12 @@ class AacEncoder(
                         val data = ByteArray(info.size)
                         ob.get(data)
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                            cachedAsc = data
                             onConfig(data)
                         } else {
-                            onFrame(data, info.presentationTimeUs)
+                            if (basePtsUs < 0L) basePtsUs = info.presentationTimeUs.coerceAtLeast(0L)
+                            val relPts = (info.presentationTimeUs - basePtsUs).coerceAtLeast(0L)
+                            onFrame(data, relPts)
                         }
                     }
                     c.releaseOutputBuffer(outIdx, false)
@@ -257,6 +298,7 @@ class AacEncoder(
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null
+        cachedAsc = null
     }
 }
 
@@ -272,8 +314,6 @@ class H264Decoder(
     @Volatile
     var running = false
         private set
-
-    private var csdSet = false
 
     fun configure(width: Int, height: Int): Boolean {
         this.width = width
@@ -294,17 +334,24 @@ class H264Decoder(
 
     fun setCsd(sps: ByteArray, pps: ByteArray) {
         val c = codec ?: return
+        if (!running) return
         try {
-            val fmt = c.outputFormat.takeIf { running } ?: MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height)
-            val withStart = ByteArray(sps.size + 4)
-            withStart[3] = 1
-            System.arraycopy(sps, 0, withStart, 4, sps.size)
-            val withStart2 = ByteArray(pps.size + 4)
-            withStart2[3] = 1
-            System.arraycopy(pps, 0, withStart2, 4, pps.size)
-            fmt.setByteBuffer("csd-0", ByteBuffer.wrap(withStart))
-            fmt.setByteBuffer("csd-1", ByteBuffer.wrap(withStart2))
-            csdSet = true
+            val startCode = byteArrayOf(0, 0, 0, 1)
+            val combined = ByteArray(startCode.size * 2 + sps.size + pps.size)
+            var p = 0
+            System.arraycopy(startCode, 0, combined, p, 4); p += 4
+            System.arraycopy(sps, 0, combined, p, sps.size); p += sps.size
+            System.arraycopy(startCode, 0, combined, p, 4); p += 4
+            System.arraycopy(pps, 0, combined, p, pps.size)
+
+            val idx = c.dequeueInputBuffer(6000)
+            if (idx >= 0) {
+                val ib = c.getInputBuffer(idx) ?: return
+                ib.clear()
+                ib.put(combined)
+                c.queueInputBuffer(idx, 0, combined.size, 0L, MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
+                drain(c)
+            }
         } catch (e: Exception) {
             onLog("decoder csd: ${e.message ?: ""}")
         }
