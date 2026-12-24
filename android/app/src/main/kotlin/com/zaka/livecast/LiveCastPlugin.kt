@@ -78,6 +78,28 @@ class LiveCastPlugin(
                 }
                 result.success(ok)
             }
+            "setPreviewSource" -> {
+                @Suppress("UNCHECKED_CAST")
+                val source = (call.arguments as? Map<String, Any?>)?.get("source") as? String ?: "cam"
+                val ok = runCatching { engine.setPreviewSource(source) }.getOrElse {
+                    android.util.Log.e("LiveCast", "setPreviewSource error", it)
+                    false
+                }
+                result.success(ok)
+            }
+            "setIngestView" -> {
+                val args = call.arguments as? Map<*, *>
+                val enabled = args?.get("enabled") as? Boolean ?: false
+                val port = (args?.get("port") as? Number)?.toInt() ?: 1935
+                val ok = runCatching {
+                    engine.setPort(port)
+                    engine.setIngestViewEnabled(enabled, port)
+                }.getOrElse {
+                    android.util.Log.e("LiveCast", "setIngestView error", it)
+                    false
+                }
+                result.success(ok)
+            }
             "stopPreview" -> {
                 runCatching { engine.stopPreview() }
                 result.success(null)
