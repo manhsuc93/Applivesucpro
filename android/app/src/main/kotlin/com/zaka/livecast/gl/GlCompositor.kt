@@ -320,12 +320,16 @@ class GlCompositor {
 
     private fun uploadOverlay() {
         val bmp = overlayBitmap ?: return
-        if (bmp.isRecycled) return
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
-        android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-        overlayW = bmp.width
-        overlayH = bmp.height
-        overlayDirty = false
+        if (bmp.isRecycled || overlayTexId == 0) return
+        runCatching {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, overlayTexId)
+            android.opengl.GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            overlayW = bmp.width
+            overlayH = bmp.height
+            overlayDirty = false
+        }.onFailure {
+            overlayDirty = false
+        }
     }
 
     fun draw(useIngest: Boolean, showPip: Boolean) {
@@ -452,6 +456,7 @@ class GlCompositor {
     }
 
     private fun draw2d(texId: Int) {
+        if (texId == 0 || tex2dProgram == 0) return
         GLES20.glUseProgram(tex2dProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
@@ -465,7 +470,10 @@ class GlCompositor {
         GLES20.glEnableVertexAttribArray(aTex2d)
         GLES20.glVertexAttribPointer(aTex2d, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(aPos2d)
+        GLES20.glDisableVertexAttribArray(aTex2d)
         GLES20.glDisable(GLES20.GL_BLEND)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
     }
 
     private fun baseQuad(sx: Float, sy: Float, ox: Float, oy: Float): FloatBuffer {
