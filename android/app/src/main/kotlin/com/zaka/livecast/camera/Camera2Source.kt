@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.params.StreamConfigurationMap
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Size
@@ -35,6 +36,8 @@ class Camera2Source(
     var currentCameraId: String? = null
         private set
     var isExternal = false
+        private set
+    var isFrontFacing = false
         private set
     var sourceWidth: Int = 1280
         private set
@@ -72,6 +75,26 @@ class Camera2Source(
         }
     }
 
+    private fun computeRotationDegrees(ch: CameraCharacteristics, facing: Int?): Int {
+        val displayRotation = runCatching {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            @Suppress("DEPRECATION")
+            wm.defaultDisplay.rotation
+        }.getOrDefault(Surface.ROTATION_0)
+        val displayDegrees = when (displayRotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        val sensorDegrees = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        return if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            (sensorDegrees + displayDegrees) % 360
+        } else {
+            (sensorDegrees - displayDegrees + 360) % 360
+        }
+    }
+
     fun start(
         texture: SurfaceTexture,
         preferExternal: Boolean,
@@ -94,6 +117,7 @@ class Camera2Source(
             val ch = manager.getCameraCharacteristics(id)
             val facing = ch.get(CameraCharacteristics.LENS_FACING)
             isExternal = facing == CameraCharacteristics.LENS_FACING_EXTERNAL
+            isFrontFacing = facing == CameraCharacteristics.LENS_FACING_FRONT
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) as? StreamConfigurationMap
             val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
             val picked = if (sizes != null && sizes.isNotEmpty()) {
@@ -103,23 +127,8 @@ class Camera2Source(
             }
             sourceWidth = picked.width
             sourceHeight = picked.height
-            val displayRotation = runCatching {
-                val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-                @Suppress("DEPRECATION")
-                wm.defaultDisplay.rotation
-            }.getOrDefault(Surface.ROTATION_0)
-            val displayDegrees = when (displayRotation) {
-                Surface.ROTATION_90 -> 90
-                Surface.ROTATION_180 -> 180
-                Surface.ROTATION_270 -> 270
-                else -> 0
-            }
-            val sensorDegrees = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-            displayRotationDegrees = if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                (sensorDegrees + displayDegrees) % 360
-            } else {
-                (sensorDegrees - displayDegrees + 360) % 360
-            }
+            displayRotationDegrees = computeRotationDegrees(ch, facing)
+
             texture.setDefaultBufferSize(picked.width, picked.height)
             val s = Surface(texture)
             if (!s.isValid) {
@@ -149,6 +158,10 @@ class Camera2Source(
                             set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                             set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                val minZoom = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.lower ?: 1.0f
+                                set(CaptureRequest.CONTROL_ZOOM_RATIO, maxOf(1.0f, minZoom))
+                            }
                         }.build()
                         camera.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(sess: CameraCaptureSession) {
@@ -214,37 +227,31 @@ class Camera2Source(
         val ch = runCatching { manager.getCameraCharacteristics(id) }.getOrNull()
             ?: return displayRotationDegrees
         val facing = ch.get(CameraCharacteristics.LENS_FACING)
-        val displayRotation = runCatching {
-            val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            @Suppress("DEPRECATION")
-            wm.defaultDisplay.rotation
-        }.getOrDefault(Surface.ROTATION_0)
-        val displayDegrees = when (displayRotation) {
-            Surface.ROTATION_90 -> 90
-            Surface.ROTATION_180 -> 180
-            Surface.ROTATION_270 -> 270
-            else -> 0
-        }
-        val sensorDegrees = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-        displayRotationDegrees = if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
-            (sensorDegrees + displayDegrees) % 360
-        } else {
-            (sensorDegrees - displayDegrees + 360) % 360
-        }
+        isFrontFacing = facing == CameraCharacteristics.LENS_FACING_FRONT
+        displayRotationDegrees = computeRotationDegrees(ch, facing)
         return displayRotationDegrees
     }
 
     private fun chooseSize(sizes: Array<Size>, w: Int, h: Int): Size {
         val safeW = if (w > 0) w else 1280
         val safeH = if (h > 0) h else 720
-        val target = safeW.toLong() * safeH.toLong()
+        val targetLong = maxOf(safeW, safeH)
+        val targetShort = minOf(safeW, safeH)
+        val targetArea = targetLong.toLong() * targetShort.toLong()
+
         var best = sizes.first()
-        var bestDiff = Long.MAX_VALUE
+        var bestScore = Long.MAX_VALUE
         for (s in sizes) {
             if (s.width <= 0 || s.height <= 0) continue
-            val aspectOkay = kotlin.math.abs(s.width.toFloat() / s.height - safeW.toFloat() / safeH) < 0.12f
-            val diff = kotlin.math.abs(s.width.toLong() * s.height - target) + if (aspectOkay) 0 else Long.MAX_VALUE / 4
-            if (diff < bestDiff) { bestDiff = diff; best = s }
+            val sLong = maxOf(s.width, s.height)
+            val sShort = minOf(s.width, s.height)
+            val areaDiff = kotlin.math.abs(sLong.toLong() * sShort.toLong() - targetArea)
+            val ratioPenalty = kotlin.math.abs((sLong.toFloat() / sShort) - (targetLong.toFloat() / targetShort)) * 200_000L
+            val score = areaDiff + ratioPenalty.toLong()
+            if (score < bestScore) {
+                bestScore = score
+                best = s
+            }
         }
         return best
     }
@@ -266,6 +273,7 @@ class Camera2Source(
             oldThread?.join(250)
         }
         currentCameraId = null
+        isFrontFacing = false
     }
 
     @Suppress("unused")
