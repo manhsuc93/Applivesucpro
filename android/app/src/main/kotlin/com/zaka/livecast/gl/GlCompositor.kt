@@ -358,7 +358,7 @@ class GlCompositor {
      * chỉ áp dụng góc bù tùy chọn (rotationOffsetDegrees) và mirror ngang theo trục UV.
      */
     private fun applyCameraTransform() {
-                val effectiveOffset = if (viewW > viewH) rotationOffsetDegrees else 0
+        val effectiveOffset = if (viewW > viewH) rotationOffsetDegrees else 0
         val offset = ((effectiveOffset % 360) + 360) % 360
         if (offset == 0 && !mirrorFrontCamera) return
 
