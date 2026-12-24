@@ -5,6 +5,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.ByteBuffer
 
 /**
  * RTMP ingest server tối giản: nhận 1 client đẩy luồng vào (H.264 + AAC),
@@ -96,6 +97,18 @@ class RtmpIngestServer(
                         when (cmd) {
                             "connect" -> {
                                 val txn = (values.getOrNull(1) as? Double) ?: 1.0
+                                // Window Acknowledgement Size (type 5, 4 bytes)
+                                val winAck = ByteBuffer.allocate(4).putInt(2_500_000).array()
+                                writer.writeMessage(2, 5, 0, 0, winAck)
+                                // Set Peer Bandwidth (type 6, 5 bytes)
+                                val peerBw = ByteBuffer.allocate(5).putInt(2_500_000).put(2).array()
+                                writer.writeMessage(2, 6, 0, 0, peerBw)
+                                // Set Chunk Size (type 1, 4 bytes)
+                                val chunkSize = 4096
+                                writer.applyChunkSize(chunkSize)
+                                val chunkMsg = ByteBuffer.allocate(4).putInt(chunkSize).array()
+                                writer.writeMessage(2, 1, 0, 0, chunkMsg)
+
                                 sendResult(writer, txn, mapOf(
                                     "fmsVer" to "FMS/3,5,7,7009",
                                     "capabilities" to 31.0,
@@ -105,9 +118,6 @@ class RtmpIngestServer(
                                     "description" to "Connection succeeded.",
                                     "objectEncoding" to 0.0,
                                 ))
-                                // SetPeerBandwidth + chunk size
-                                writer.applyChunkSize(4096)
-                                writer.writeMessage(2, 5, 0, 0, byteArrayOf(0, 0x40, 0, 0, 2))
                             }
                             "createStream" -> {
                                 val txn = (values.getOrNull(1) as? Double) ?: 2.0
@@ -146,7 +156,7 @@ class RtmpIngestServer(
                                 videoBuf.reset()
                                 videoBuf.write(p, 5, p.size - 5)
                                 val cfg = videoBuf.toByteArray()
-                                 parseAvcConfig(cfg)?.let { (sps, pps) -> listener.onVideoConfig(sps, pps) }
+                                parseAvcConfig(cfg)?.let { (sps, pps) -> listener.onVideoConfig(sps, pps) }
                             } else if (avcPacketType == 1) {
                                 val data = p.copyOfRange(5, p.size)
                                 val key = ((p[0].toInt() and 0xF0) shr 4) == 1
