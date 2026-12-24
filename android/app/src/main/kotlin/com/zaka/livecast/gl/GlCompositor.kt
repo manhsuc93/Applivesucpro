@@ -62,6 +62,7 @@ class GlCompositor {
     private var srcW = 1280
     private var srcH = 720
     @Volatile private var cameraRotationDegrees = 0
+    @Volatile private var mirrorFrontCamera = false
 
     @Volatile
     var ready = false
@@ -290,7 +291,6 @@ class GlCompositor {
         viewH = if (h > 0) h else 1
     }
 
-    /** Cập nhật kích thước thực của khung hình nguồn để tính crop đúng tỉ lệ. */
     fun setSourceSize(w: Int, h: Int) {
         if (w > 0 && h > 0) {
             srcW = w
@@ -298,9 +298,12 @@ class GlCompositor {
         }
     }
 
-    /** Xoay khung hình camera theo cảm biến và hướng màn hình hiện tại. */
     fun setCameraRotation(degrees: Int) {
         cameraRotationDegrees = ((degrees % 360) + 360) % 360
+    }
+
+    fun setCameraMirror(front: Boolean) {
+        mirrorFrontCamera = front
     }
 
     fun setOverlay(bitmap: Bitmap?) {
@@ -326,7 +329,7 @@ class GlCompositor {
             runCatching {
                 cameraTexture?.updateTexImage()
                 cameraTexture?.getTransformMatrix(texMatrix)
-                applyCameraRotation()
+                applyCameraTransform()
             }
         } else {
             runCatching {
@@ -345,26 +348,32 @@ class GlCompositor {
         }
     }
 
-    private fun applyCameraRotation() {
-        val degrees = cameraRotationDegrees
-        if (degrees == 0) return
-        val rotation = FloatArray(16)
-        Matrix.setIdentityM(rotation, 0)
-        Matrix.translateM(rotation, 0, 0.5f, 0.5f, 0f)
-        Matrix.rotateM(rotation, 0, degrees.toFloat(), 0f, 0f, 1f)
-        Matrix.translateM(rotation, 0, -0.5f, -0.5f, 0f)
+    /**
+     * Dùng trực tiếp ma trận chuẩn hóa từ SurfaceTexture.getTransformMatrix(texMatrix)
+     * (đã bao gồm xoay/lật cảm biến). Chỉ mirror ngang nếu là camera trước để giống
+     * chế độ selfie trên điện thoại.
+     */
+    private fun applyCameraTransform() {
+        if (!mirrorFrontCamera) return
+        val mirror = FloatArray(16)
+        Matrix.setIdentityM(mirror, 0)
+        Matrix.translateM(mirror, 0, 1f, 0f, 0f)
+        Matrix.scaleM(mirror, 0, -1f, 1f, 1f)
         val combined = FloatArray(16)
-        Matrix.multiplyMM(combined, 0, texMatrix, 0, rotation, 0)
+        Matrix.multiplyMM(combined, 0, texMatrix, 0, mirror, 0)
         System.arraycopy(combined, 0, texMatrix, 0, 16)
     }
 
-    private fun renderTo(target: EGLSurface, targetW: Int, targetH: Int, tex: Int, _useIngest: Boolean, showPip: Boolean) {
+    private fun renderTo(target: EGLSurface, targetW: Int, targetH: Int, tex: Int, useIngest: Boolean, showPip: Boolean) {
         if (!makeCurrent(target)) return
         GLES20.glViewport(0, 0, targetW, targetH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        val (sx, sy) = computeCropScale(srcW, srcH, targetW, targetH)
+        val rotated = !useIngest && (cameraRotationDegrees == 90 || cameraRotationDegrees == 270)
+        val effSrcW = if (rotated) srcH else srcW
+        val effSrcH = if (rotated) srcW else srcH
+        val (sx, sy) = computeCropScale(effSrcW, effSrcH, targetW, targetH)
         drawOes(tex, texMatrix, sx, sy)
 
         if (showPip && pipTexture != null) {
@@ -381,19 +390,15 @@ class GlCompositor {
         EGL14.eglSwapBuffers(display, target)
     }
 
-    /**
-     * Tính hệ số scale (sx, sy) cho center-crop phủ kín khung đích mà không bóp méo.
-     * - Nếu nguồn rộng hơn đích (srcAspect > dstAspect): giữ nguyên sy=1, mở rộng sx = srcAspect / dstAspect.
-     * - Nếu nguồn cao hơn đích (srcAspect < dstAspect): giữ nguyên sx=1, mở rộng sy = dstAspect / srcAspect.
-     */
     private fun computeCropScale(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Pair<Float, Float> {
         if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return 1f to 1f
         val srcAspect = srcW.toFloat() / srcH.toFloat()
         val dstAspect = dstW.toFloat() / dstH.toFloat()
+        // Giữ tối đa mức crop ở 1.25x để không biến khung hình thành "thu gần" quá mức.
         return if (srcAspect > dstAspect) {
-            (srcAspect / dstAspect) to 1f
+            (srcAspect / dstAspect).coerceAtMost(1.25f) to 1f
         } else {
-            1f to (dstAspect / srcAspect)
+            1f to (dstAspect / srcAspect).coerceAtMost(1.25f)
         }
     }
 
@@ -450,11 +455,6 @@ class GlCompositor {
         GLES20.glDisable(GLES20.GL_BLEND)
     }
 
-    /**
-     * Tọa độ UV chuẩn OpenGL (0,0) ở dưới-trái, (1,1) ở trên-phải.
-     * SurfaceTexture.getTransformMatrix(texMatrix) đã bao gồm xoay/lật của cảm biến camera,
-     * nên UV không được đảo ngược trục Y (nếu đảo sẽ làm hình bị lộn ngược).
-     */
     private fun baseQuad(sx: Float, sy: Float, ox: Float, oy: Float): FloatBuffer {
         val v = floatArrayOf(
             -sx + ox, -sy + oy, 0f, 0f,
