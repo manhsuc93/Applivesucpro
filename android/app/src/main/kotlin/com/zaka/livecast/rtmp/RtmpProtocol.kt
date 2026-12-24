@@ -76,6 +76,7 @@ class Amf0Reader(private val buf: ByteArray, private var pos: Int, private val e
     }
 
     private fun readInt(): Int {
+        if (pos + 4 > end) { pos = end; return 0 }
         val v = ((buf[pos].toInt() and 0xFF) shl 24) or ((buf[pos + 1].toInt() and 0xFF) shl 16) or
             ((buf[pos + 2].toInt() and 0xFF) shl 8) or (buf[pos + 3].toInt() and 0xFF)
         pos += 4
@@ -90,8 +91,10 @@ class Amf0Reader(private val buf: ByteArray, private var pos: Int, private val e
     }
 
     private fun readString(): String {
+        if (pos + 2 > end) { pos = end; return "" }
         val len = ((buf[pos].toInt() and 0xFF) shl 8) or (buf[pos + 1].toInt() and 0xFF)
         pos += 2
+        if (pos + len > end) { pos = end; return "" }
         val s = String(buf, pos, len, Charsets.UTF_8)
         pos += len
         return s
@@ -106,6 +109,7 @@ class Amf0Reader(private val buf: ByteArray, private var pos: Int, private val e
                 if (pos < end && (buf[pos].toInt() and 0xFF) == 0x09) pos++
                 break
             }
+            if (pos + len > end) { pos = end; break }
             val key = String(buf, pos, len, Charsets.UTF_8)
             pos += len
             map[key] = readValue()
@@ -114,7 +118,7 @@ class Amf0Reader(private val buf: ByteArray, private var pos: Int, private val e
     }
 
     private fun readStrictArray(): List<Any?> {
-        val n = readInt()
+        val n = readInt().coerceIn(0, 4096)
         val list = ArrayList<Any?>(n)
         for (i in 0 until n) list.add(readValue())
         return list
@@ -150,18 +154,21 @@ class RtmpChunkReader(private val input: InputStream) {
             val fmt = (b0 ushr 6) and 0x03
             var csid = b0 and 0x3F
             if (csid == 0) {
-                csid = (input.read() and 0xFF) + 64
+                val extCsid = input.read()
+                if (extCsid < 0) throw EOFException("rtmp closed")
+                csid = (extCsid and 0xFF) + 64
             } else if (csid == 1) {
-                val lo = input.read() and 0xFF
-                val hi = input.read() and 0xFF
-                csid = lo + (hi shl 8) + 64
+                val lo = input.read()
+                val hi = input.read()
+                if (lo < 0 || hi < 0) throw EOFException("rtmp closed")
+                csid = (lo and 0xFF) + ((hi and 0xFF) shl 8) + 64
             }
             val p = partial.getOrPut(csid) { Partial() }
             when (fmt) {
                 0 -> {
                     p.tsField = readInt24()
                     p.length = readInt24()
-                    p.type = input.read() and 0xFF
+                    p.type = readByte()
                     p.streamId = readIntLe()
                     p.delta = p.tsField
                     p.timestamp = p.tsField
@@ -171,32 +178,37 @@ class RtmpChunkReader(private val input: InputStream) {
                 1 -> {
                     p.delta = readInt24()
                     p.length = readInt24()
-                    p.type = input.read() and 0xFF
-                    p.timestamp += p.delta
+                    p.type = readByte()
                     p.ext = p.delta == 0xFFFFFF
-                    if (p.ext) p.delta = readInt32()
+                    val d = if (p.ext) readInt32() else p.delta
+                    p.timestamp += d
                 }
                 2 -> {
                     p.delta = readInt24()
-                    p.timestamp += p.delta
                     p.ext = p.delta == 0xFFFFFF
-                    if (p.ext) p.delta = readInt32()
+                    val d = if (p.ext) readInt32() else p.delta
+                    p.timestamp += d
                 }
                 else -> {
-                    if (p.ext) p.timestamp += p.delta
+                    if (p.ext) {
+                        val extTs = readInt32()
+                        p.timestamp = extTs
+                    }
                 }
             }
             val acc = payloadAcc.getOrPut(csid) { ByteArrayOutputStream() }
-            val remaining = p.length - acc.size()
+            val remaining = (p.length - acc.size()).coerceAtLeast(0)
             val toRead = minOf(chunkSize, remaining)
-            val buf = ByteArray(toRead)
-            var off = 0
-            while (off < toRead) {
-                val n = input.read(buf, off, toRead - off)
-                if (n < 0) throw EOFException("rtmp closed mid-chunk")
-                off += n
+            if (toRead > 0) {
+                val buf = ByteArray(toRead)
+                var off = 0
+                while (off < toRead) {
+                    val n = input.read(buf, off, toRead - off)
+                    if (n < 0) throw EOFException("rtmp closed mid-chunk")
+                    off += n
+                }
+                acc.write(buf)
             }
-            acc.write(buf)
             if (acc.size() >= p.length) {
                 val payload = acc.toByteArray()
                 acc.reset()
@@ -214,26 +226,32 @@ class RtmpChunkReader(private val input: InputStream) {
         }
     }
 
+    private fun readByte(): Int {
+        val v = input.read()
+        if (v < 0) throw EOFException("rtmp closed")
+        return v and 0xFF
+    }
+
     private fun readInt24(): Int {
-        val a = input.read() and 0xFF
-        val b = input.read() and 0xFF
-        val c = input.read() and 0xFF
+        val a = readByte()
+        val b = readByte()
+        val c = readByte()
         return (a shl 16) or (b shl 8) or c
     }
 
     private fun readInt32(): Int {
-        val a = input.read() and 0xFF
-        val b = input.read() and 0xFF
-        val c = input.read() and 0xFF
-        val d = input.read() and 0xFF
+        val a = readByte()
+        val b = readByte()
+        val c = readByte()
+        val d = readByte()
         return (a shl 24) or (b shl 16) or (c shl 8) or d
     }
 
     private fun readIntLe(): Int {
-        val a = input.read() and 0xFF
-        val b = input.read() and 0xFF
-        val c = input.read() and 0xFF
-        val d = input.read() and 0xFF
+        val a = readByte()
+        val b = readByte()
+        val c = readByte()
+        val d = readByte()
         return a or (b shl 8) or (c shl 16) or (d shl 24)
     }
 }
@@ -241,29 +259,41 @@ class RtmpChunkReader(private val input: InputStream) {
 /** Ghi chunk RTMP ra socket. */
 class RtmpChunkWriter(private val output: OutputStream) {
     var chunkSize: Int = 128
-    private var lastTs = HashMap<Int, Int>()
+    private val lastTs = HashMap<Int, Int>()
 
     fun applyChunkSize(size: Int) { if (size > 0) chunkSize = size }
 
     @Synchronized
     fun writeMessage(csid: Int, type: Int, streamId: Int, timestamp: Int, payload: ByteArray) {
         val out = ByteArrayOutputStream(payload.size + 32)
-        val ext = timestamp >= 0xFFFFFF
-        out.write(csid and 0x3F) // fmt 0
-        writeInt24(out, if (ext) 0xFFFFFF else timestamp)
+        val ts = timestamp.coerceAtLeast(0)
+        val ext = ts >= 0xFFFFFF
+        writeBasicHeader(out, 0, csid)
+        writeInt24(out, if (ext) 0xFFFFFF else ts)
         writeInt24(out, payload.size)
         out.write(type and 0xFF)
         out.write(streamId and 0xFF)
         out.write((streamId ushr 8) and 0xFF)
         out.write((streamId ushr 16) and 0xFF)
         out.write((streamId ushr 24) and 0xFF)
-        if (ext) { out.write((timestamp ushr 24) and 0xFF); out.write((timestamp ushr 16) and 0xFF); out.write((timestamp ushr 8) and 0xFF); out.write(timestamp and 0xFF) }
+        if (ext) {
+            out.write((ts ushr 24) and 0xFF)
+            out.write((ts ushr 16) and 0xFF)
+            out.write((ts ushr 8) and 0xFF)
+            out.write(ts and 0xFF)
+        }
         var off = 0
         var first = true
         while (off < payload.size) {
             val n = minOf(chunkSize, payload.size - off)
             if (!first) {
-                out.write(if (csid < 64) 0xC0 or (csid and 0x3F) else 0xC0)
+                writeBasicHeader(out, 3, csid)
+                if (ext) {
+                    out.write((ts ushr 24) and 0xFF)
+                    out.write((ts ushr 16) and 0xFF)
+                    out.write((ts ushr 8) and 0xFF)
+                    out.write(ts and 0xFF)
+                }
             }
             out.write(payload, off, n)
             off += n
@@ -271,13 +301,32 @@ class RtmpChunkWriter(private val output: OutputStream) {
         }
         output.write(out.toByteArray())
         output.flush()
-        lastTs[csid] = timestamp
+        lastTs[csid] = ts
+    }
+
+    private fun writeBasicHeader(out: ByteArrayOutputStream, fmt: Int, csid: Int) {
+        val f = (fmt and 0x03) shl 6
+        when {
+            csid in 2..63 -> out.write(f or csid)
+            csid in 64..319 -> {
+                out.write(f)
+                out.write((csid - 64) and 0xFF)
+            }
+            else -> {
+                val safe = csid.coerceAtLeast(64)
+                val v = safe - 64
+                out.write(f or 1)
+                out.write(v and 0xFF)
+                out.write((v ushr 8) and 0xFF)
+            }
+        }
     }
 
     fun writeSetChunkSize(size: Int) {
+        val safe = size.coerceAtLeast(1)
         val p = byteArrayOf(
-            ((size ushr 24) and 0x7F).toByte(), ((size ushr 16) and 0xFF).toByte(),
-            ((size ushr 8) and 0xFF).toByte(), (size and 0xFF).toByte()
+            ((safe ushr 24) and 0x7F).toByte(), ((safe ushr 16) and 0xFF).toByte(),
+            ((safe ushr 8) and 0xFF).toByte(), (safe and 0xFF).toByte()
         )
         writeMessage(2, 1, 0, 0, p)
     }
@@ -292,68 +341,5 @@ class RtmpChunkWriter(private val output: OutputStream) {
 
     private fun writeInt24(out: ByteArrayOutputStream, v: Int) {
         out.write((v ushr 16) and 0xFF); out.write((v ushr 8) and 0xFF); out.write(v and 0xFF)
-    }
-}
-
-/** Đóng gói FLV tag payload cho video/audio RTMP. */
-object Flv {
-    const val TYPE_AUDIO = 8
-    const val TYPE_VIDEO = 9
-    const val TYPE_META = 18
-
-    fun videoPayload(keyframe: Boolean, avcSequenceHeader: Boolean, compositionTime: Int, data: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(data.size + 16)
-        out.write(if (keyframe) 0x17 else 0x27) // frame type 1/2 + codecId 7 (AVC)
-        out.write(if (avcSequenceHeader) 0x00 else 0x01) // AVCPacketType
-        out.write((compositionTime ushr 16) and 0xFF)
-        out.write((compositionTime ushr 8) and 0xFF)
-        out.write(compositionTime and 0xFF)
-        out.write(data)
-        return out.toByteArray()
-    }
-
-    fun audioPayload(aacSequenceHeader: Boolean, data: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream(data.size + 4)
-        out.write(0xAF) // AAC, 44kHz, 16bit, stereo
-        out.write(if (aacSequenceHeader) 0x00 else 0x01)
-        out.write(data)
-        return out.toByteArray()
-    }
-
-    /** Chuyển NAL Annex-B (00 00 01 / 00 00 00 01) sang AVCC (4-byte length). */
-    fun annexBToAvcc(data: ByteArray, isKeyframe: Boolean): ByteArray {
-        val nals = ArrayList<IntArray>()
-        var i = 0
-        while (i + 2 < data.size) {
-            if (data[i].toInt() == 0 && data[i + 1].toInt() == 0) {
-                if (data[i + 2].toInt() == 1) {
-                    nals.add(intArrayOf(i, i + 3)); i += 3; continue
-                }
-                if (i + 3 < data.size && data[i + 2].toInt() == 0 && data[i + 3].toInt() == 1) {
-                    nals.add(intArrayOf(i, i + 4)); i += 4; continue
-                }
-            }
-            i++
-        }
-        val out = ByteArrayOutputStream(data.size + 16)
-        if (nals.isEmpty()) {
-            writeInt32(out, data.size); out.write(data)
-            return out.toByteArray()
-        }
-        for (idx in nals.indices) {
-            val s = nals[idx][1]
-            val e = if (idx + 1 < nals.size) nals[idx + 1][0] else data.size
-            val len = (e - s).coerceAtLeast(0)
-            if (len == 0) continue
-            writeInt32(out, len)
-            out.write(data, s, len)
-        }
-        val res = out.toByteArray()
-        return if (res.isEmpty()) Flv.annexBToAvcc(byteArrayOf(0, 0, 0, 1), isKeyframe) else res
-    }
-
-    private fun writeInt32(out: ByteArrayOutputStream, v: Int) {
-        out.write((v ushr 24) and 0xFF); out.write((v ushr 16) and 0xFF)
-        out.write((v ushr 8) and 0xFF); out.write(v and 0xFF)
     }
 }
