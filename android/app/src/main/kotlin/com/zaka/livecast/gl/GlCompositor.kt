@@ -62,7 +62,7 @@ class GlCompositor {
     private var srcW = 1280
     private var srcH = 720
     @Volatile private var cameraRotationDegrees = 0
-    @Volatile private var rotationOffsetDegrees = 90
+    @Volatile private var rotationOffsetDegrees = -90
     @Volatile private var mirrorFrontCamera = false
 
     @Volatile
