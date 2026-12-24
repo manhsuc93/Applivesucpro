@@ -1,8 +1,6 @@
 package com.zaka.livecast.engine
 
 import android.content.Context
-import android.hardware.usb.UsbDevice
-import android.hardware.usb.UsbManager
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Handler
@@ -174,6 +172,7 @@ class LiveEngine(
         previewSurface = surface
         previewW = if (width > 0) width else 720
         previewH = if (height > 0) height else 1280
+        val rotation = camera?.refreshDisplayRotation() ?: 0
         gl?.post {
             if (!glReady) {
                 val c = GlCompositor()
@@ -189,7 +188,14 @@ class LiveEngine(
                 }
             } else {
                 compositor?.setViewport(previewW, previewH)
-                compositor?.setSourceSize(previewW, previewH)
+                compositor?.setCameraRotation(rotation)
+                val source = camera
+                if (source?.currentCameraId != null) {
+                    val rotated = rotation == 90 || rotation == 270
+                    val sw = source.sourceWidth
+                    val sh = source.sourceHeight
+                    compositor?.setSourceSize(if (rotated) sh else sw, if (rotated) sw else sh)
+                }
             }
         }
     }
@@ -243,19 +249,6 @@ class LiveEngine(
         }
     }
 
-    private fun detectUsbUvcDevices(): List<String> {
-        val usb = context.getSystemService(Context.USB_SERVICE) as? UsbManager ?: return emptyList()
-        return usb.deviceList.values.mapNotNull { dev: UsbDevice ->
-            val hasVideoInterface = (0 until dev.interfaceCount).any { idx ->
-                val iface = dev.getInterface(idx)
-                // USB Video Class (UVC) = 14 (0x0E)
-                iface.interfaceClass == 14 ||
-                    (iface.interfaceClass == 239 && iface.interfaceSubclass == 2)
-            }
-            if (hasVideoInterface) "${dev.productName ?: dev.deviceName} (vid=${dev.vendorId},pid=${dev.productId})" else null
-        }
-    }
-
     fun startPreview(source: String): Boolean {
         currentSource = source
         useIngest = source == "rtmp"
@@ -268,53 +261,21 @@ class LiveEngine(
             return false
         }
         camera?.rememberTexture(st)
-
-        val isExternalSource = source == "hdmi" || source == "uvc"
-        if (isExternalSource) {
-            val usbDevices = detectUsbUvcDevices()
-            if (usbDevices.isNotEmpty()) {
-                onLog("phát hiện thiết bị USB/UVC: ${usbDevices.joinToString(", ")}")
-            }
-            val camHasExt = camera?.hasExternalCamera() == true
-            if (!camHasExt) {
-                camera?.stop()
-                previewing = false
-                val msg = if (usbDevices.isNotEmpty()) {
-                    "Đã thấy UVC qua USB nhưng Camera2 không lộ thiết bị ngoài — cần driver UVCCamera riêng"
-                } else {
-                    "Chưa kết nối thẻ HDMI/UVC qua cổng USB OTG"
-                }
-                lastError = msg
-                onLog(msg)
-                pushStats()
-                return false
-            }
-            lastError = null
-            previewing = true
-            val ok = camera?.start(
-                st,
-                preferExternal = true,
-                preferFront = false,
-                targetWidth = config.width,
-                targetHeight = config.height,
-            ) ?: false
-            if (ok) {
-                c.setSourceSize(maxOf(previewW, previewH), minOf(previewW, previewH))
-            }
-            return ok
-        }
-
-        lastError = null
         previewing = true
         val ok = camera?.start(
             st,
-            preferExternal = false,
+            preferExternal = source == "hdmi",
             preferFront = false,
             targetWidth = config.width,
             targetHeight = config.height,
         ) ?: false
         if (ok) {
-            c.setSourceSize(previewW, previewH)
+            val source = camera
+            val rotated = source?.displayRotationDegrees == 90 || source?.displayRotationDegrees == 270
+            val sourceW = source?.sourceWidth ?: 1280
+            val sourceH = source?.sourceHeight ?: 720
+            c.setCameraRotation(source?.displayRotationDegrees ?: 0)
+            c.setSourceSize(if (rotated) sourceH else sourceW, if (rotated) sourceW else sourceH)
         }
         return ok
     }
@@ -324,15 +285,7 @@ class LiveEngine(
         previewing = false
     }
 
-    fun switchCamera(): Boolean {
-        if (currentSource == "hdmi" || currentSource == "uvc") {
-            onLog("đang ở nguồn HDMI/UVC, không chuyển sang camera trong máy")
-            return false
-        }
-        return camera?.switchToNext(config.width, config.height) ?: false
-    }
-
-    fun setZoom(zoom: Float): Boolean = camera?.setZoom(zoom) ?: false
+    fun switchCamera(): Boolean = camera?.switchToNext(config.width, config.height) ?: false
 
     private fun startIngestPath(): Boolean {
         val port = ingestPort
@@ -409,7 +362,8 @@ class LiveEngine(
             try {
                 val w = if (config.landscape) config.width else config.height
                 val h = if (config.landscape) config.height else config.width
-                compositor?.setSourceSize(w, h)
+                // Giữ đúng tỉ lệ khung hình camera thực tế; không giả định nguồn đã có
+                // cùng kích thước với video mã hoá (điều này gây crop/zoom quá gần).
                 val enc = H264Encoder(
                     w, h, config.fps, config.videoBitrate,
                     onConfig = { sps, pps -> publisher?.sendVideoConfig(sps, pps) },
