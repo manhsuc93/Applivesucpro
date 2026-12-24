@@ -64,6 +64,11 @@ class LiveBridge {
     await _invoke('switchCamera');
   }
 
+  Future<bool> setZoom(double zoom) async {
+    final r = await _invoke('setZoom', {'zoom': zoom});
+    return r is bool ? r : false;
+  }
+
   Future<void> applyOverlay(OverlayState overlay) async {
     await _invoke('applyOverlay', {'overlay': overlay.toJson()});
   }
