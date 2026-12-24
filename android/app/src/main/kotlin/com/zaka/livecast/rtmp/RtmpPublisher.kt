@@ -6,6 +6,7 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
 
 class RtmpPublisher(
     private val url: String,
@@ -29,6 +30,8 @@ class RtmpPublisher(
     private var readerThread: Thread? = null
 
     fun connect(timeoutMs: Int = 9000): Boolean {
+        closed = false
+        connected = false
         if (url.trim().startsWith("rtmps://")) {
             onLog("Chưa hỗ trợ RTMPS (TLS); vui lòng dùng rtmp://")
             return false
@@ -55,9 +58,11 @@ class RtmpPublisher(
             reader = r
             writer = w
 
-            w.writeMessage(2, 1, 0, 0, byteArrayOf(0, 0x40, 0, 0))
-            r.applyChunkSize(16384)
-            w.applyChunkSize(16384)
+            // Gửi WindowAcknowledgementSize (type 5) + connect trước khi đổi chunk size
+            val winAck = ByteBuffer.allocate(4).putInt(2_500_000).array()
+            synchronized(sendLock) {
+                w.writeMessage(2, 5, 0, 0, winAck)
+            }
 
             val connectPayload = commandPayload("connect", 1.0, listOf(mapOf(
                 "app" to app,
@@ -71,32 +76,65 @@ class RtmpPublisher(
                 "videoFunction" to 1.0,
                 "objectEncoding" to 0.0,
             )))
-            w.writeMessage(3, 20, 0, 0, connectPayload)
+            synchronized(sendLock) {
+                w.writeMessage(3, 20, 0, 0, connectPayload)
+            }
 
-            if (!waitCommand(2000, "_result")) {
+            if (!waitCommand(3000, "_result")) {
                 onLog("server không trả _result cho connect")
             }
 
-            w.writeMessage(3, 20, 0, 0, commandPayload("createStream", 2.0, listOf(null)))
+            // Đổi chunk size sang 4096 sau connect
+            val chunkSize = 4096
+            val chunkMsg = ByteBuffer.allocate(4).putInt(chunkSize).array()
+            synchronized(sendLock) {
+                w.writeMessage(2, 1, 0, 0, chunkMsg)
+                w.applyChunkSize(chunkSize)
+            }
+            r.applyChunkSize(chunkSize)
+
+            synchronized(sendLock) {
+                w.writeMessage(3, 20, 0, 0, commandPayload("createStream", 2.0, listOf(null)))
+            }
             val res = readCommand(3000, "_result")
             if (res != null) {
                 val nums = res.filterIsInstance<Double>()
                 if (nums.size >= 2) streamId = nums[1].toInt()
             }
 
-            w.writeMessage(3, 20, 0, 0, commandPayload("publish", 3.0, listOf(null, streamKey, "live")))
-            readCommand(3000, "onStatus")
+            synchronized(sendLock) {
+                w.writeMessage(3, 20, streamId, 0, commandPayload("publish", 3.0, listOf(null, streamKey, "live")))
+            }
+            val status = readCommand(3000, "onStatus")
+            val statusCode = extractStatusCode(status)
+            if (statusCode != null && statusCode != "NetStream.Publish.Start") {
+                onLog("RTMP publish bị từ chối: $statusCode")
+                close()
+                return false
+            }
+
             startTime = System.currentTimeMillis()
             connected = true
             socket?.soTimeout = 0
             startKeepAlive()
-            onLog("đã publish $tcUrl/$streamKey")
+            onLog("đã publish $tcUrl/$streamKey (streamId=$streamId)")
             true
         } catch (e: Exception) {
             onLog("RTMP connect lỗi: ${e.javaClass.simpleName} ${e.message ?: ""}")
             close()
             false
         }
+    }
+
+    private fun extractStatusCode(values: List<Any?>?): String? {
+        if (values == null) return null
+        for (v in values) {
+            if (v is Map<*, *>) {
+                val code = v["code"] as? String
+                if (code != null) return code
+            }
+        }
+        return null
     }
 
     private fun handshake() {
@@ -107,6 +145,9 @@ class RtmpPublisher(
         c1[0] = 0; c1[1] = 0; c1[2] = 0; c1[3] = 0
         out.write(byteArrayOf(3)); out.write(c1); out.flush()
         val s0 = ByteArray(1); readFully(inp, s0)
+        if (s0[0].toInt() != 3) {
+            throw IllegalStateException("RTMP S0 không hợp lệ: ${s0[0].toInt() and 0xFF}")
+        }
         val s1 = ByteArray(1536); readFully(inp, s1)
         val s2 = ByteArray(1536); readFully(inp, s2)
         out.write(s1); out.flush()
@@ -227,7 +268,7 @@ class RtmpPublisher(
         if (!connected) return
         try {
             synchronized(sendLock) {
-                w.writeMessage(if (type == Flv.TYPE_AUDIO) 4 else 6, type, 1, ts, payload)
+                w.writeMessage(if (type == Flv.TYPE_AUDIO) 4 else 6, type, streamId, ts, payload)
             }
         } catch (e: Exception) {
             connected = false
