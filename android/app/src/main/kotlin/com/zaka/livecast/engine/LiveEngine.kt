@@ -189,6 +189,7 @@ class LiveEngine(
                     val source = camera
                     if (source?.currentCameraId != null) {
                         c.setSourceSize(source.sourceWidth, source.sourceHeight)
+                        c.setCameraMirror(source.isFrontFacing)
                     } else {
                         c.setSourceSize(previewW, previewH)
                     }
@@ -205,6 +206,7 @@ class LiveEngine(
                 val source = camera
                 if (source?.currentCameraId != null) {
                     compositor?.setSourceSize(source.sourceWidth, source.sourceHeight)
+                    compositor?.setCameraMirror(source.isFrontFacing)
                 }
             }
         }
@@ -285,6 +287,7 @@ class LiveEngine(
             val cam = camera
             c.setCameraRotation(cam?.displayRotationDegrees ?: 0)
             c.setSourceSize(cam?.sourceWidth ?: 1280, cam?.sourceHeight ?: 720)
+            c.setCameraMirror(cam?.isFrontFacing == true)
         }
         return ok
     }
@@ -301,6 +304,7 @@ class LiveEngine(
             val cam = camera
             compositor?.setCameraRotation(cam?.displayRotationDegrees ?: 0)
             compositor?.setSourceSize(cam?.sourceWidth ?: 1280, cam?.sourceHeight ?: 720)
+            compositor?.setCameraMirror(cam?.isFrontFacing == true)
         }
         return ok
     }
