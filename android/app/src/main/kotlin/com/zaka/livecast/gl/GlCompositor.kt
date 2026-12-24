@@ -348,19 +348,34 @@ class GlCompositor {
         }
     }
 
-    /**
-     * Dùng trực tiếp ma trận chuẩn hóa từ SurfaceTexture.getTransformMatrix(texMatrix)
-     * (đã bao gồm xoay/lật cảm biến). Chỉ mirror ngang nếu là camera trước để giống
-     * chế độ selfie trên điện thoại.
-     */
     private fun applyCameraTransform() {
-        if (!mirrorFrontCamera) return
-        val mirror = FloatArray(16)
-        Matrix.setIdentityM(mirror, 0)
-        Matrix.translateM(mirror, 0, 1f, 0f, 0f)
-        Matrix.scaleM(mirror, 0, -1f, 1f, 1f)
+        val deg = cameraRotationDegrees
+        val isLandscapeTarget = viewW > viewH
+        val transform = FloatArray(16)
+        Matrix.setIdentityM(transform, 0)
+        Matrix.translateM(transform, 0, 0.5f, 0.5f, 0f)
+
+        // Khi xoay ngang (90/270), bù thêm 90° nếu ma trận SurfaceTexture còn lệch chiều
+        val extraAngle = if (isLandscapeTarget && (deg == 90 || deg == 270)) {
+            if (mirrorFrontCamera) -90f else 90f
+        } else {
+            0f
+        }
+        if (extraAngle != 0f) {
+            Matrix.rotateM(transform, 0, extraAngle, 0f, 0f, 1f)
+        }
+        if (mirrorFrontCamera) {
+            val swapAxes = deg == 90 || deg == 270
+            if (swapAxes) {
+                Matrix.scaleM(transform, 0, 1f, -1f, 1f)
+            } else {
+                Matrix.scaleM(transform, 0, -1f, 1f, 1f)
+            }
+        }
+        Matrix.translateM(transform, 0, -0.5f, -0.5f, 0f)
+
         val combined = FloatArray(16)
-        Matrix.multiplyMM(combined, 0, texMatrix, 0, mirror, 0)
+        Matrix.multiplyMM(combined, 0, texMatrix, 0, transform, 0)
         System.arraycopy(combined, 0, texMatrix, 0, 16)
     }
 
@@ -394,7 +409,6 @@ class GlCompositor {
         if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return 1f to 1f
         val srcAspect = srcW.toFloat() / srcH.toFloat()
         val dstAspect = dstW.toFloat() / dstH.toFloat()
-        // Giữ tối đa mức crop ở 1.25x để không biến khung hình thành "thu gần" quá mức.
         return if (srcAspect > dstAspect) {
             (srcAspect / dstAspect).coerceAtMost(1.25f) to 1f
         } else {
