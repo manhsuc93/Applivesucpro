@@ -5,6 +5,7 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.view.Surface
 
 import com.zaka.livecast.camera.Camera2Source
@@ -135,6 +136,25 @@ class LiveEngine(
     private var currentSource = "cam"
 
     private val glReady get() = compositor?.ready == true
+
+    private val statsHandler = Handler(Looper.getMainLooper())
+    private val statsRunnable = object : Runnable {
+        override fun run() {
+            if (streaming || serverRunning || recording) {
+                pushStats()
+                statsHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
+
+    private fun startStatsTimer() {
+        statsHandler.removeCallbacks(statsRunnable)
+        statsHandler.postDelayed(statsRunnable, 1000L)
+    }
+
+    private fun stopStatsTimer() {
+        statsHandler.removeCallbacks(statsRunnable)
+    }
 
     private fun effectiveSize(): Pair<Int, Int> {
         val maxSide = maxOf(config.width, config.height)
@@ -356,6 +376,7 @@ class LiveEngine(
             ingestServer = server
             serverRunning = true
             pushStats()
+            startStatsTimer()
         }
         return ok
     }
@@ -371,6 +392,7 @@ class LiveEngine(
         videoDecoder = null
         runCatching { audioDecoder?.stop() }
         audioDecoder = null
+        if (!streaming && !recording) stopStatsTimer()
     }
 
     fun startStream(map: Map<String, *>): Boolean {
@@ -431,6 +453,7 @@ class LiveEngine(
                 startAudio()
                 videoEncoder?.requestKeyframe()
                 pushStats()
+                startStatsTimer()
             } else {
                 lastError = "Không kết nối được máy chủ RTMP"
                 onLog(lastError!!)
@@ -479,6 +502,7 @@ class LiveEngine(
             videoEncoder = null
         }
         if (recording) stopRecording()
+        if (!serverRunning) stopStatsTimer()
         streamStartMs = 0
         bytesOut = 0
         framesIn = 0
@@ -505,6 +529,7 @@ class LiveEngine(
         recorder = r
         recording = true
         onLog("ghi bản sao: ${f.name}")
+        startStatsTimer()
         return true
     }
 
@@ -512,17 +537,17 @@ class LiveEngine(
         recording = false
         runCatching { recorder?.stop() }
         recorder = null
+        if (!streaming && !serverRunning) stopStatsTimer()
     }
 
     private fun pushStats() {
-        val elapsedSec = if (streamStartMs > 0) ((System.currentTimeMillis() - streamStartMs) / 1000).coerceAtLeast(1) else 1L
         val stats = mapOf(
             "previewing" to previewing,
             "streaming" to streaming,
             "recording" to recording,
             "serverRunning" to serverRunning,
             "serverClients" to serverClients,
-            "bitrateKbps" to ((bytesOut * 8) / 1000 / elapsedSec).toInt(),
+            "bitrateKbps" to ((bytesOut * 8L) / 1000L).toInt(),
             "seconds" to if (streamStartMs > 0) ((System.currentTimeMillis() - streamStartMs) / 1000).toInt() else 0,
             "error" to lastError,
             "framesIn" to framesIn.toInt(),
@@ -534,6 +559,7 @@ class LiveEngine(
 
     fun release() {
         renderRunning = false
+        stopStatsTimer()
         gl?.removeCallbacks(renderRunnable)
         stopStreamInternal()
         stopIngestItems()
