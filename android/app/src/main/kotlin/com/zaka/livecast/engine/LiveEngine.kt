@@ -194,7 +194,9 @@ class LiveEngine(
                         c.setSourceSize(previewW, previewH)
                     }
                     compositor = c
-                    overlayComposer = OverlayComposer(ow, oh)
+                    val composer = OverlayComposer(ow, oh, context)
+                    overlayComposer = composer
+                    c.setOverlay(composer.bitmap)
                     renderOverlayFrame(0f)
                     startRenderLoop()
                 } else {
@@ -225,16 +227,15 @@ class LiveEngine(
     }
 
     private fun renderOverlayFrame(dt: Float) {
-        val composer = overlayComposer ?: return
         val (ow, oh) = effectiveSize()
-        val bmp = composer.bitmap
-        if (bmp.width != ow || bmp.height != oh) {
-            overlayComposer = OverlayComposer(ow, oh)
-            overlayComposer?.render(overlaySpec, dt)
-        } else {
-            composer.render(overlaySpec, dt)
+        var composer = overlayComposer
+        if (composer == null || composer.bitmap.width != ow || composer.bitmap.height != oh) {
+            composer = OverlayComposer(ow, oh, context)
+            overlayComposer = composer
+            compositor?.setOverlay(composer.bitmap)
         }
-        compositor?.setOverlay(overlayComposer?.bitmap)
+        composer.render(overlaySpec, dt)
+        compositor?.notifyOverlayChanged()
     }
 
     fun setOverlay(json: String) {
