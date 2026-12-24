@@ -62,6 +62,7 @@ class GlCompositor {
     private var srcW = 1280
     private var srcH = 720
     @Volatile private var cameraRotationDegrees = 0
+    @Volatile private var rotationOffsetDegrees = 0
     @Volatile private var mirrorFrontCamera = false
 
     @Volatile
@@ -302,6 +303,10 @@ class GlCompositor {
         cameraRotationDegrees = ((degrees % 360) + 360) % 360
     }
 
+    fun setRotationOffset(degrees: Int) {
+        rotationOffsetDegrees = ((degrees % 360) + 360) % 360
+    }
+
     fun setCameraMirror(front: Boolean) {
         mirrorFrontCamera = front
     }
@@ -348,29 +353,23 @@ class GlCompositor {
         }
     }
 
+    /**
+     * Dùng trực tiếp ma trận chuẩn hóa từ SurfaceTexture.getTransformMatrix(texMatrix),
+     * chỉ áp dụng góc bù tùy chọn (rotationOffsetDegrees) và mirror ngang theo trục UV.
+     */
     private fun applyCameraTransform() {
-        val deg = cameraRotationDegrees
-        val isLandscapeTarget = viewW > viewH
+        val offset = ((rotationOffsetDegrees % 360) + 360) % 360
+        val hasTransform = offset != 0 || mirrorFrontCamera
+        if (!hasTransform) return
+
         val transform = FloatArray(16)
         Matrix.setIdentityM(transform, 0)
         Matrix.translateM(transform, 0, 0.5f, 0.5f, 0f)
-
-        // Khi xoay ngang (90/270), bù thêm 90° nếu ma trận SurfaceTexture còn lệch chiều
-        val extraAngle = if (isLandscapeTarget && (deg == 90 || deg == 270)) {
-            if (mirrorFrontCamera) -90f else 90f
-        } else {
-            0f
-        }
-        if (extraAngle != 0f) {
-            Matrix.rotateM(transform, 0, extraAngle, 0f, 0f, 1f)
+        if (offset != 0) {
+            Matrix.rotateM(transform, 0, offset.toFloat(), 0f, 0f, 1f)
         }
         if (mirrorFrontCamera) {
-            val swapAxes = deg == 90 || deg == 270
-            if (swapAxes) {
-                Matrix.scaleM(transform, 0, 1f, -1f, 1f)
-            } else {
-                Matrix.scaleM(transform, 0, -1f, 1f, 1f)
-            }
+            Matrix.scaleM(transform, 0, -1f, 1f, 1f)
         }
         Matrix.translateM(transform, 0, -0.5f, -0.5f, 0f)
 
