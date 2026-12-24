@@ -44,8 +44,10 @@ class LiveCastPlugin(
             { stats ->
                 if (isDisposed || activity.isFinishing || activity.isDestroyed) return@LiveEngine
                 activity.runOnUiThread {
-                    if (!isDisposed) {
-                        runCatching { events?.success(stats) }
+                    val sink = events ?: return@runOnUiThread
+                    if (isDisposed) return@runOnUiThread
+                    runCatching { sink.success(stats) }.onFailure {
+                        android.util.Log.e("LiveCast", "events.success failed", it)
                     }
                 }
             },
