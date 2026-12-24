@@ -283,11 +283,9 @@ class LiveEngine(
         }
     }
 
-    fun startPreview(source: String): Boolean {
-        currentSource = source
-        useIngest = source == "rtmp"
-        if (useIngest) return startIngestPath()
-        stopIngestItems()
+    fun setPreviewSource(source: String): Boolean {
+        val target = if (source == "hdmi") "hdmi" else "cam"
+        currentSource = target
         val c = compositor
         val st = c?.cameraSurfaceTexture()
         if (c == null || st == null) {
@@ -299,7 +297,7 @@ class LiveEngine(
         previewing = true
         val ok = camera?.start(
             st,
-            preferExternal = source == "hdmi",
+            preferExternal = target == "hdmi",
             preferFront = false,
             targetWidth = tw,
             targetHeight = th,
@@ -309,8 +307,41 @@ class LiveEngine(
             c.setCameraRotation(cam?.displayRotationDegrees ?: 0)
             c.setSourceSize(cam?.sourceWidth ?: 1280, cam?.sourceHeight ?: 720)
             c.setCameraMirror(cam?.isFrontFacing == true)
+            pushStats()
         }
         return ok
+    }
+
+    fun setIngestViewEnabled(enabled: Boolean, port: Int = ingestPort): Boolean {
+        ingestPort = port
+        if (!enabled) {
+            useIngest = false
+            runCatching { videoDecoder?.stop() }
+            videoDecoder = null
+            runCatching { audioDecoder?.stop() }
+            audioDecoder = null
+            pushStats()
+            return true
+        }
+        if (!startServer(port)) return false
+        val surface = compositor?.ingestSurface() ?: run {
+            onLog("chưa có surface nhận luồng")
+            return false
+        }
+        if (videoDecoder == null) {
+            val d = H264Decoder(surface) { onLog(it) }
+            if (!d.configure(config.width, config.height)) return false
+            videoDecoder = d
+        }
+        useIngest = true
+        previewing = true
+        pushStats()
+        return true
+    }
+
+    fun startPreview(source: String): Boolean {
+        if (source == "rtmp") return setIngestViewEnabled(true, ingestPort)
+        return setPreviewSource(source)
     }
 
     fun stopPreview() {
@@ -328,25 +359,6 @@ class LiveEngine(
             compositor?.setCameraMirror(cam?.isFrontFacing == true)
         }
         return ok
-    }
-
-    private fun startIngestPath(): Boolean {
-        val port = ingestPort
-        if (!startServer(port)) return false
-        val surface = compositor?.ingestSurface() ?: run {
-            onLog("chưa có surface nhận luồng")
-            return false
-        }
-        if (videoDecoder == null) {
-            val d = H264Decoder(surface) { onLog(it) }
-            if (d.configure(config.width, config.height)) {
-                videoDecoder = d
-                previewing = true
-                return true
-            }
-            return false
-        }
-        return true
     }
 
     private var ingestPort = 1935
@@ -384,6 +396,7 @@ class LiveEngine(
     fun stopServer() { stopIngestItems(); pushStats() }
 
     private fun stopIngestItems() {
+        useIngest = false
         runCatching { ingestServer?.stop() }
         ingestServer = null
         serverRunning = false
