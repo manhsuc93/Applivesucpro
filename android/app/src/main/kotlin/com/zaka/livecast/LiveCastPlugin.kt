@@ -27,7 +27,7 @@ import java.io.FileOutputStream
 
 class LiveCastPlugin(
     private val activity: Activity,
-    private val messenger: BinaryMessenger,
+    messenger: BinaryMessenger,
 ) : MethodChannel.MethodCallHandler, EventChannel.StreamHandler {
 
     private val methodChannel = MethodChannel(messenger, "com.zaka.livecast/core", StandardMethodCodec.INSTANCE)
@@ -87,8 +87,16 @@ class LiveCastPlugin(
             "applyOverlay" -> {
                 @Suppress("UNCHECKED_CAST")
                 val ov = (call.arguments as? Map<String, Any?>)?.get("overlay")
-                val json = if (ov is Map<*, *>) com.zaka.livecast.overlay.JsonUtil.mapToJson(ov) else ov as? String
-                if (json != null) runCatching { engine.setOverlay(json) }
+                val json = when (ov) {
+                    is Map<*, *> -> com.zaka.livecast.overlay.JsonUtil.mapToJson(ov)
+                    is String -> ov
+                    else -> null
+                }
+                if (json != null) {
+                    runCatching { engine.setOverlay(json) }.onFailure {
+                        android.util.Log.e("LiveCast", "applyOverlay error", it)
+                    }
+                }
                 result.success(null)
             }
             "startStream" -> {
@@ -212,6 +220,7 @@ class LiveCastPlugin(
         }
         val uri = data.data!!
         val path = copyToCache(uri)
+        android.util.Log.i("LiveCast", "picked media -> $path")
         result?.success(path)
         return true
     }
@@ -225,12 +234,13 @@ class LiveCastPlugin(
     }
 
     private fun copyToCache(uri: Uri): String? = runCatching {
-        val name = queryName(uri) ?: "picked_${System.currentTimeMillis()}"
-        val out = File(activity.cacheDir, name.replace(" ", "_"))
+        val rawName = queryName(uri) ?: "picked_${System.currentTimeMillis()}"
+        val safeName = rawName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val out = File(activity.cacheDir, safeName)
         activity.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(out).use { output -> input.copyTo(output) }
         }
-        out.absolutePath
+        if (out.exists() && out.length() > 0L) out.absolutePath else null
     }.getOrNull()
 
     private fun queryName(uri: Uri): String? = runCatching {
@@ -251,6 +261,8 @@ class LiveCastPlugin(
     fun dispose() {
         isDisposed = true
         events = null
+        pendingPermission = null
+        pendingPick = null
         methodChannel.setMethodCallHandler(null)
         eventChannel.setStreamHandler(null)
         runCatching { engine.release() }
