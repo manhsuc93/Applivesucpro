@@ -424,6 +424,8 @@ class LiveEngine(
                 publisher?.sendMetadata(
                     mw, mh, config.fps, config.videoBitrate, config.audioBitrate
                 )
+                videoEncoder?.sendCachedConfig()
+                audioEncoder?.sendCachedConfig()
                 streaming = true
                 streamStartMs = System.currentTimeMillis()
                 startAudio()
@@ -453,7 +455,12 @@ class LiveEngine(
             onLog = { onLog(it) },
             onFormat = { f -> if (recording) recorder?.setAudioFormat(f) },
         )
-        if (enc.start()) audioEncoder = enc else onLog("không mở được micro")
+        if (enc.start()) {
+            audioEncoder = enc
+            enc.sendCachedConfig()
+        } else {
+            onLog("không mở được micro")
+        }
     }
 
     fun stopStream() { stopStreamInternal(); pushStats() }
