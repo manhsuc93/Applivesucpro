@@ -1,24 +1,21 @@
 import 'dart:convert';
 
-/// Nguồn hình vào (preview).
-enum InputSource { cam, hdmi, rtmpIn }
+/// Nguồn hình vào cho preview trực tiếp (chỉ camera máy hoặc UVC HDMI).
+enum InputSource { cam, hdmi }
 
 extension InputSourceX on InputSource {
   String get key => switch (this) {
         InputSource.cam => 'cam',
         InputSource.hdmi => 'hdmi',
-        InputSource.rtmpIn => 'rtmp',
       };
 
   String get label => switch (this) {
         InputSource.cam => 'CAM',
         InputSource.hdmi => 'HDMI',
-        InputSource.rtmpIn => 'RTMP',
       };
 
   static InputSource fromKey(String? v) => switch (v) {
         'hdmi' => InputSource.hdmi,
-        'rtmp' => InputSource.rtmpIn,
         _ => InputSource.cam,
       };
 }
@@ -168,6 +165,7 @@ class LiveConfig {
   bool recordLocal;
   InputSource source;
   int rtmpInPort;
+  bool ingestViewEnabled;
 
   LiveConfig({
     this.streamUrl = '',
@@ -182,6 +180,7 @@ class LiveConfig {
     this.recordLocal = false,
     this.source = InputSource.cam,
     this.rtmpInPort = 1935,
+    this.ingestViewEnabled = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -197,6 +196,7 @@ class LiveConfig {
         'recordLocal': recordLocal,
         'source': source.key,
         'rtmpInPort': rtmpInPort,
+        'ingestViewEnabled': ingestViewEnabled,
       };
 
   static const List<String> resolutions = ['1920x1080', '1280x720', '854x480', '640x360'];
@@ -210,6 +210,7 @@ class LiveStats {
   final bool streaming;
   final bool recording;
   final bool serverRunning;
+  final bool ingestActive;
   final int serverClients;
   final int bitrateKbps;
   final int seconds;
@@ -222,6 +223,7 @@ class LiveStats {
     this.streaming = false,
     this.recording = false,
     this.serverRunning = false,
+    this.ingestActive = false,
     this.serverClients = 0,
     this.bitrateKbps = 0,
     this.seconds = 0,
@@ -230,18 +232,22 @@ class LiveStats {
     this.source = 'cam',
   });
 
-  factory LiveStats.fromMap(Map<dynamic, dynamic> m) => LiveStats(
-        previewing: m['previewing'] as bool? ?? false,
-        streaming: m['streaming'] as bool? ?? false,
-        recording: m['recording'] as bool? ?? false,
-        serverRunning: m['serverRunning'] as bool? ?? false,
-        serverClients: (m['serverClients'] as num?)?.toInt() ?? 0,
-        bitrateKbps: (m['bitrateKbps'] as num?)?.toInt() ?? 0,
-        seconds: (m['seconds'] as num?)?.toInt() ?? 0,
-        error: m['error'] as String?,
-        framesIn: (m['framesIn'] as num?)?.toInt() ?? 0,
-        source: m['source'] as String? ?? 'cam',
-      );
+  factory LiveStats.fromMap(Map<dynamic, dynamic> m) {
+    final rawSource = m['source'] as String? ?? 'cam';
+    return LiveStats(
+      previewing: m['previewing'] as bool? ?? false,
+      streaming: m['streaming'] as bool? ?? false,
+      recording: m['recording'] as bool? ?? false,
+      serverRunning: m['serverRunning'] as bool? ?? false,
+      ingestActive: m['ingestActive'] as bool? ?? (rawSource == 'rtmp'),
+      serverClients: (m['serverClients'] as num?)?.toInt() ?? 0,
+      bitrateKbps: (m['bitrateKbps'] as num?)?.toInt() ?? 0,
+      seconds: (m['seconds'] as num?)?.toInt() ?? 0,
+      error: m['error'] as String?,
+      framesIn: (m['framesIn'] as num?)?.toInt() ?? 0,
+      source: rawSource == 'hdmi' ? 'hdmi' : 'cam',
+    );
+  }
 
   static const LiveStats empty = LiveStats();
 }
