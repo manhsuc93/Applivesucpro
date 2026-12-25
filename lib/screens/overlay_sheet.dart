@@ -4,21 +4,58 @@ import '../core/live_bridge.dart';
 import '../core/live_types.dart' as live_types;
 
 class OverlaySheet extends StatefulWidget {
-  const OverlaySheet({super.key, required this.overlay});
+  const OverlaySheet({
+    super.key,
+    required this.overlay,
+    this.ingestEnabled = false,
+    this.ingestPort = 1935,
+    this.serverClients = 0,
+    this.onToggleIngest,
+  });
 
   final live_types.OverlayState overlay;
+  final bool ingestEnabled;
+  final int ingestPort;
+  final int serverClients;
+  final Future<void> Function(bool enabled)? onToggleIngest;
 
   @override
   State<OverlaySheet> createState() => _OverlaySheetState();
 }
 
 class _OverlaySheetState extends State<OverlaySheet> {
-  late final live_types.OverlayState _ov = live_types.OverlayState.fromJson(widget.overlay.toJson());
+  late final live_types.OverlayState _ov =
+      live_types.OverlayState.fromJson(widget.overlay.toJson());
   final LiveBridge _bridge = LiveBridge.instance;
+
+  late bool _ingestEnabled = widget.ingestEnabled;
+  bool _togglingIngest = false;
 
   void _push() {
     _bridge.applyOverlay(_ov);
     setState(() {});
+  }
+
+  Future<void> _handleIngestSwitch(bool enabled) async {
+    if (_togglingIngest) return;
+    setState(() {
+      _togglingIngest = true;
+      _ingestEnabled = enabled;
+    });
+    try {
+      if (widget.onToggleIngest != null) {
+        await widget.onToggleIngest!(enabled);
+      } else {
+        final ok = await _bridge.setIngestView(enabled, port: widget.ingestPort);
+        if (!ok && mounted) {
+          setState(() => _ingestEnabled = !enabled);
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _togglingIngest = false);
+      }
+    }
   }
 
   Future<void> _pick({required bool video, required bool isLogo}) async {
@@ -65,8 +102,10 @@ class _OverlaySheetState extends State<OverlaySheet> {
               Row(
                 children: [
                   const SizedBox(width: 16),
-                  const Text('Lớp phủ khi live',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                  const Text(
+                    'Lớp phủ khi live',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                  ),
                   const Spacer(),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(_ov),
@@ -80,6 +119,25 @@ class _OverlaySheetState extends State<OverlaySheet> {
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
                   children: [
                     _block(
+                      title: 'Luồng RTMP máy khác (Ingest)',
+                      value: _ingestEnabled,
+                      onChanged: _togglingIngest ? (_) {} : _handleIngestSwitch,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Địa chỉ nhận: rtmp://<IP-máy-này>:${widget.ingestPort}/live',
+                            style: const TextStyle(fontSize: 12, color: Colors.white70),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Kết nối hiện tại: ${widget.serverClients} máy phát',
+                            style: const TextStyle(fontSize: 11.5, color: Color(0xFF34D399)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    _block(
                       title: 'Bàn tỉ số',
                       value: _ov.scoreVisible,
                       onChanged: (v) {
@@ -90,9 +148,13 @@ class _OverlaySheetState extends State<OverlaySheet> {
                         children: [
                           Row(
                             children: [
-                              Expanded(child: _teamField('Đội A', _ov.teamA, (v) => _ov.teamA = v)),
+                              Expanded(
+                                child: _teamField('Đội A', _ov.teamA, (v) => _ov.teamA = v),
+                              ),
                               const SizedBox(width: 10),
-                              Expanded(child: _teamField('Đội B', _ov.teamB, (v) => _ov.teamB = v)),
+                              Expanded(
+                                child: _teamField('Đội B', _ov.teamB, (v) => _ov.teamB = v),
+                              ),
                             ],
                           ),
                           const SizedBox(height: 10),
@@ -123,8 +185,10 @@ class _OverlaySheetState extends State<OverlaySheet> {
                                   },
                                 ),
                               ),
-                              Text('${_ov.scoreScale.toStringAsFixed(1)}x',
-                                  style: const TextStyle(fontSize: 12)),
+                              Text(
+                                '${_ov.scoreScale.toStringAsFixed(1)}x',
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ],
                           ),
                           const Text(
@@ -170,8 +234,10 @@ class _OverlaySheetState extends State<OverlaySheet> {
                                   },
                                 ),
                               ),
-                              Text('${_ov.marqueeSpeed.round()}',
-                                  style: const TextStyle(fontSize: 12)),
+                              Text(
+                                '${_ov.marqueeSpeed.round()}',
+                                style: const TextStyle(fontSize: 12),
+                              ),
                             ],
                           ),
                         ],
@@ -258,8 +324,10 @@ class _OverlaySheetState extends State<OverlaySheet> {
           Row(
             children: [
               Expanded(
-                child: Text(title,
-                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+                child: Text(
+                  title,
+                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                ),
               ),
               Switch(value: value, onChanged: onChanged),
             ],
@@ -295,8 +363,10 @@ class _OverlaySheetState extends State<OverlaySheet> {
           onPressed: () => onChange(value - 1),
           icon: const Icon(Icons.remove_circle_outline, size: 20),
         ),
-        Text('$value',
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+        Text(
+          '$value',
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+        ),
         IconButton(
           onPressed: () => onChange(value + 1),
           icon: const Icon(Icons.add_circle_outline, size: 20),
@@ -319,14 +389,19 @@ class _OverlaySheetState extends State<OverlaySheet> {
       children: [
         Row(
           children: [
-            Icon(video ? Icons.movie_outlined : Icons.image_outlined,
-                size: 16, color: Colors.white54),
+            Icon(
+              video ? Icons.movie_outlined : Icons.image_outlined,
+              size: 16,
+              color: Colors.white54,
+            ),
             const SizedBox(width: 6),
             Expanded(
-              child: Text(name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12, color: Colors.white70)),
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Colors.white70),
+              ),
             ),
             TextButton(onPressed: onPick, child: const Text('CHỌN')),
           ],
