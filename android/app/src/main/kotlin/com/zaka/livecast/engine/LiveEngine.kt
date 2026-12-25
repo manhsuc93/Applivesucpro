@@ -1,8 +1,10 @@
 package com.zaka.livecast.engine
 
 import android.content.Context
+import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.media.MediaPlayer
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -20,6 +22,10 @@ import com.zaka.livecast.rtmp.RtmpIngestServer
 import com.zaka.livecast.rtmp.RtmpPublisher
 import java.io.File
 import java.nio.ByteBuffer
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class Mp4Recorder(private val path: String) {
@@ -29,6 +35,10 @@ class Mp4Recorder(private val path: String) {
     private var started = false
     private var videoFormat: MediaFormat? = null
     private var audioFormat: MediaFormat? = null
+
+    private var videoBuf: ByteBuffer? = null
+    private var audioBuf: ByteBuffer? = null
+    private val info = MediaCodec.BufferInfo()
 
     fun setVideoFormat(f: MediaFormat) { videoFormat = f; tryStart() }
     fun setAudioFormat(f: MediaFormat) { audioFormat = f; tryStart() }
@@ -47,35 +57,52 @@ class Mp4Recorder(private val path: String) {
         } catch (_: Exception) {}
     }
 
+    @Synchronized
     fun writeVideo(data: ByteArray, keyframe: Boolean, ptsUs: Long) {
-        if (!started) return
+        if (!started || videoTrack < 0) return
         val m = muxer ?: return
         try {
-            val buf = ByteBuffer.allocateDirect(data.size)
-            buf.put(data); buf.position(0)
-            val info = android.media.MediaCodec.BufferInfo()
-            info.set(0, data.size, ptsUs, if (keyframe) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            var buf = videoBuf
+            if (buf == null || buf.capacity() < data.size) {
+                buf = ByteBuffer.allocateDirect(maxOf(data.size, 256 * 1024))
+                videoBuf = buf
+            }
+            buf.clear()
+            buf.put(data)
+            buf.flip()
+            info.set(0, data.size, ptsUs, if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             m.writeSampleData(videoTrack, buf, info)
         } catch (_: Exception) {}
     }
 
+    @Synchronized
     fun writeAudio(data: ByteArray, ptsUs: Long) {
-        if (!started) return
+        if (!started || audioTrack < 0) return
         val m = muxer ?: return
         try {
-            val buf = ByteBuffer.allocateDirect(data.size)
-            buf.put(data); buf.position(0)
-            val info = android.media.MediaCodec.BufferInfo()
+            var buf = audioBuf
+            if (buf == null || buf.capacity() < data.size) {
+                buf = ByteBuffer.allocateDirect(maxOf(data.size, 16 * 1024))
+                audioBuf = buf
+            }
+            buf.clear()
+            buf.put(data)
+            buf.flip()
             info.set(0, data.size, ptsUs, 0)
             m.writeSampleData(audioTrack, buf, info)
         } catch (_: Exception) {}
     }
 
+    @Synchronized
     fun stop() {
+        started = false
         runCatching { muxer?.stop() }
         runCatching { muxer?.release() }
         muxer = null
-        started = false
+        videoTrack = -1
+        audioTrack = -1
+        videoBuf = null
+        audioBuf = null
     }
 }
 
@@ -105,6 +132,7 @@ class LiveEngine(
     private var camera: Camera2Source? = null
     private var overlayComposer: OverlayComposer? = null
     @Volatile private var overlaySpec = OverlaySpec(null)
+    private var pipPlayer: MediaPlayer? = null
 
     private var publisher: RtmpPublisher? = null
     private var videoEncoder: H264Encoder? = null
@@ -267,19 +295,32 @@ class LiveEngine(
         gl?.post { overlayComposer?.invalidateAssets() }
     }
 
+    private fun releasePip() {
+        runCatching { pipPlayer?.stop() }
+        runCatching { pipPlayer?.release() }
+        pipPlayer = null
+    }
+
     private fun setupPip(path: String?) {
+        releasePip()
         val surface = compositor?.pipSurface() ?: return
         if (path.isNullOrEmpty() || !surface.isValid) return
         try {
-            val mp = android.media.MediaPlayer()
+            val mp = MediaPlayer()
             mp.setDataSource(path)
             mp.setSurface(surface)
             mp.isLooping = true
             mp.setVolume(0f, 0f)
-            mp.prepareAsync()
             mp.setOnPreparedListener { it.start() }
+            mp.setOnErrorListener { _, _, _ ->
+                releasePip()
+                true
+            }
+            mp.prepareAsync()
+            pipPlayer = mp
         } catch (e: Exception) {
             onLog("video PiP lỗi: ${e.message ?: ""}")
+            releasePip()
         }
     }
 
@@ -416,7 +457,7 @@ class LiveEngine(
         lastError = null
         val g = gl ?: return false
         var ok = false
-        val latch = java.util.concurrent.CountDownLatch(1)
+        val latch = CountDownLatch(1)
         g.post {
             try {
                 val (w, h) = effectiveSize()
@@ -537,7 +578,7 @@ class LiveEngine(
     fun startRecording(): Boolean {
         val dir = File(context.getExternalFilesDir(null), "recordings")
         if (!dir.exists()) dir.mkdirs()
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val f = File(dir, "livecast_$stamp.mp4")
         val r = Mp4Recorder(f.absolutePath)
         recorder = r
@@ -568,13 +609,15 @@ class LiveEngine(
             "source" to currentSource,
         )
         bytesOut = 0
-        onStats(stats)
+        statsHandler.post { onStats(stats) }
     }
 
     fun release() {
         renderRunning = false
         stopStatsTimer()
+        statsHandler.removeCallbacksAndMessages(null)
         gl?.removeCallbacks(renderRunnable)
+        releasePip()
         stopStreamInternal()
         stopIngestItems()
         camera?.stop()
