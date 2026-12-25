@@ -2,12 +2,12 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 
 class LiveBridge {
-  static const _channel = MethodChannel('livecast/control');
-  static const _events = EventChannel('livecast/events');
+  static const _channel = MethodChannel('com.zaka.livecast/core');
+  static const _events = EventChannel('com.zaka.livecast/state');
 
-  Stream<Map<String, dynamic>>? _stream;
+  Stream>? _stream;
 
-  Stream<Map<String, dynamic>> events() {
+  Stream> events() {
     _stream ??= _events.receiveBroadcastStream().map((event) {
       if (event is Map) {
         return event.map((k, v) => MapEntry(k.toString(), v));
@@ -26,14 +26,33 @@ class LiveBridge {
   }
 
   Future<bool> attachPreview(int surfaceId, int width, int height) async {
-    final r = await _invoke('attachPreview', {'surfaceId': surfaceId, 'width': width, 'height': height});
+    final r = await _invoke('attachPreview', {
+      'surfaceId': surfaceId,
+      'width': width,
+      'height': height,
+    });
     return r is bool ? r : false;
   }
 
   Future<void> detachPreview() => _invoke('detachPreview');
 
+  Future<bool> setPreviewSource(String source) async {
+    final normalized = source == 'hdmi' ? 'hdmi' : 'cam';
+    final r = await _invoke('setPreviewSource', {'source': normalized});
+    return r is bool ? r : false;
+  }
+
+  Future<bool> setIngestView(bool enabled, {int port = 1935}) async {
+    final r = await _invoke('setIngestView', {
+      'enabled': enabled,
+      'port': port,
+    });
+    return r is bool ? r : false;
+  }
+
   Future<bool> startPreview(String source) async {
-    final r = await _invoke('startPreview', {'source': source});
+    final normalized = source == 'hdmi' ? 'hdmi' : 'cam';
+    final r = await _invoke('startPreview', {'source': normalized});
     return r is bool ? r : false;
   }
 
