@@ -1,6 +1,7 @@
 package com.zaka.livecast.media
 
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaCodec
@@ -60,7 +61,6 @@ class H264Encoder(
             try {
                 c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             } catch (_: Exception) {
-                // Fallback khi encoder phần cứng từ chối KEY_MAX_B_FRAMES hoặc BITRATE_MODE_VBR
                 val fallback = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
                 fallback.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 fallback.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -156,10 +156,12 @@ class H264Encoder(
 
     fun stop() {
         running = false
-        try { thread?.join(400) } catch (_: Exception) {}
+        try { codec?.signalEndOfInputStream() } catch (_: Exception) {}
+        try { thread?.join(600) } catch (_: Exception) {}
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         try { inputSurface?.release() } catch (_: Exception) {}
+        thread = null
         inputSurface = null
         codec = null
         cachedSps = null
@@ -196,15 +198,18 @@ class AacEncoder(
     private var cachedAsc: ByteArray? = null
 
     fun start(): Boolean {
+        var r: AudioRecord? = null
+        var c: MediaCodec? = null
         return try {
             val minBuf = AudioRecord.getMinBufferSize(
                 sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(4096)
-            val r = AudioRecord(
+            r = AudioRecord(
                 MediaRecorder.AudioSource.CAMCORDER, sampleRate,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2
             )
             if (r.state != AudioRecord.STATE_INITIALIZED) {
+                r.release()
                 onLog("AudioRecord chưa sẵn sàng")
                 return false
             }
@@ -212,7 +217,7 @@ class AacEncoder(
             format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             format.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
-            val c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+            c = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             c.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             c.start()
             codec = c
@@ -222,6 +227,8 @@ class AacEncoder(
             thread = Thread { loop(c, r, minBuf) }.also { it.isDaemon = true; it.start() }
             true
         } catch (e: Exception) {
+            runCatching { r?.release() }
+            runCatching { c?.release() }
             onLog("encoder AAC lỗi: ${e.message ?: ""}")
             false
         }
@@ -294,7 +301,8 @@ class AacEncoder(
         try { record?.stop() } catch (_: Exception) {}
         try { record?.release() } catch (_: Exception) {}
         record = null
-        try { thread?.join(300) } catch (_: Exception) {}
+        try { thread?.join(400) } catch (_: Exception) {}
+        thread = null
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null
@@ -316,6 +324,7 @@ class H264Decoder(
         private set
 
     fun configure(width: Int, height: Int): Boolean {
+        stop()
         this.width = width
         this.height = height
         return try {
@@ -344,7 +353,7 @@ class H264Decoder(
             System.arraycopy(startCode, 0, combined, p, 4); p += 4
             System.arraycopy(pps, 0, combined, p, pps.size)
 
-            val idx = c.dequeueInputBuffer(6000)
+            val idx = c.dequeueInputBuffer(2000)
             if (idx >= 0) {
                 val ib = c.getInputBuffer(idx) ?: return
                 ib.clear()
@@ -361,7 +370,7 @@ class H264Decoder(
         val c = codec ?: return
         if (!running) return
         try {
-            val idx = c.dequeueInputBuffer(6000)
+            val idx = c.dequeueInputBuffer(2000)
             if (idx >= 0) {
                 val ib: ByteBuffer = c.getInputBuffer(idx) ?: return
                 ib.clear()
@@ -402,6 +411,7 @@ class H264Decoder(
 class AacDecoder(private val onLog: (String) -> Unit = {}) {
     private var codec: MediaCodec? = null
     private var track: AudioTrack? = null
+    private var pcmBuf = ByteArray(4096)
 
     @Volatile
     var running = false
@@ -411,6 +421,7 @@ class AacDecoder(private val onLog: (String) -> Unit = {}) {
     private var channels = 1
 
     fun start(asc: ByteArray?): Boolean {
+        stop()
         return try {
             if (asc != null && asc.size >= 2) {
                 val freqIdx = (asc[0].toInt() shr 2) and 0x0F
@@ -429,7 +440,7 @@ class AacDecoder(private val onLog: (String) -> Unit = {}) {
             val chMask = if (channels == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
             val minBuf = AudioTrack.getMinBufferSize(sampleRate, chMask, AudioFormat.ENCODING_PCM_16BIT)
             track = AudioTrack(
-                android.media.AudioManager.STREAM_MUSIC, sampleRate, chMask,
+                AudioManager.STREAM_MUSIC, sampleRate, chMask,
                 AudioFormat.ENCODING_PCM_16BIT, minBuf.coerceAtLeast(8192),
                 AudioTrack.MODE_STREAM
             ).also { it.play() }
@@ -437,6 +448,7 @@ class AacDecoder(private val onLog: (String) -> Unit = {}) {
             true
         } catch (e: Exception) {
             onLog("decoder AAC lỗi: ${e.message ?: ""}")
+            stop()
             false
         }
     }
@@ -445,7 +457,7 @@ class AacDecoder(private val onLog: (String) -> Unit = {}) {
         val c = codec ?: return
         if (!running) return
         try {
-            val idx = c.dequeueInputBuffer(4000)
+            val idx = c.dequeueInputBuffer(2000)
             if (idx >= 0) {
                 val ib = c.getInputBuffer(idx) ?: return
                 ib.clear()
@@ -457,11 +469,11 @@ class AacDecoder(private val onLog: (String) -> Unit = {}) {
             while (outIdx >= 0) {
                 val ob = c.getOutputBuffer(outIdx)
                 if (ob != null && info.size > 0) {
-                    val pcm = ByteArray(info.size)
+                    if (pcmBuf.size < info.size) pcmBuf = ByteArray(info.size)
                     ob.position(info.offset)
                     ob.limit(info.offset + info.size)
-                    ob.get(pcm)
-                    track?.write(pcm, 0, pcm.size)
+                    ob.get(pcmBuf, 0, info.size)
+                    track?.write(pcmBuf, 0, info.size)
                 }
                 c.releaseOutputBuffer(outIdx, false)
                 outIdx = c.dequeueOutputBuffer(info, 0)
