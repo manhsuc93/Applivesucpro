@@ -29,6 +29,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _previewReady = false;
   bool _micOn = true;
   bool _editScore = false;
+  bool _ingestViewOn = false;
   double _zoom = 1.0;
   bool _showZoomSlider = false;
 
@@ -43,7 +44,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _bridge.listen();
     _statsSub = _bridge.stats.listen((s) {
       if (!mounted) return;
-      setState(() => _stats = s);
+      setState(() {
+        _stats = s;
+        _ingestViewOn = s.ingestActive;
+      });
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _boot());
   }
@@ -58,7 +62,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
     await _bridge.applyOverlay(_overlay);
     if (granted) {
-      await _bridge.startPreview(_config.source);
+      await _bridge.setPreviewSource(_config.source);
+      if (_ingestViewOn) {
+        await _bridge.setIngestView(true, port: _config.rtmpInPort);
+      }
     } else if (mounted) {
       _toast('Cần quyền camera và micro để bắt đầu');
     }
@@ -72,6 +79,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final cfg = map['config'];
       final ov = map['overlay'];
       if (cfg is Map<String, dynamic>) {
+        final rawSource = cfg['source'] as String?;
+        final savedIngest = cfg['ingestViewEnabled'] as bool? ?? (rawSource == 'rtmp');
         _config = live_types.LiveConfig(
           streamUrl: cfg['streamUrl'] as String? ?? '',
           videoBitrate: (cfg['videoBitrate'] as num?)?.toInt() ?? 2500000,
@@ -85,9 +94,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           audioEnabled: cfg['audioEnabled'] as bool? ?? true,
           autoReconnect: cfg['autoReconnect'] as bool? ?? true,
           recordLocal: cfg['recordLocal'] as bool? ?? false,
-          source: live_types.InputSourceX.fromKey(cfg['source'] as String?),
+          source: live_types.InputSourceX.fromKey(rawSource),
           rtmpInPort: (cfg['rtmpInPort'] as num?)?.toInt() ?? 1935,
+          ingestViewEnabled: savedIngest,
         );
+        _ingestViewOn = savedIngest;
       }
       if (ov is Map<String, dynamic>) {
         _overlay = live_types.OverlayState.fromJson(ov);
@@ -98,6 +109,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _saveConfig() async {
+    _config.ingestViewEnabled = _ingestViewOn;
     await _bridge.writeConfig(jsonEncode({
       'config': _config.toJson(),
       'overlay': _overlay.toJson(),
@@ -129,7 +141,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused && !_stats.streaming) {
       _bridge.stopPreview();
     } else if (state == AppLifecycleState.resumed) {
-      _bridge.startPreview(_config.source);
+      _bridge.setPreviewSource(_config.source);
+      if (_ingestViewOn) {
+        _bridge.setIngestView(true, port: _config.rtmpInPort);
+      }
     }
   }
 
@@ -156,8 +171,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _openSettings();
       return;
     }
-    if (_config.source == live_types.InputSource.rtmpIn && !_stats.serverRunning) {
-      final ok = await _bridge.startServer(_config.rtmpInPort);
+    if (_ingestViewOn && !_stats.serverRunning) {
+      final ok = await _bridge.setIngestView(true, port: _config.rtmpInPort);
       if (!ok) {
         _toast('Không mở được cổng ${_config.rtmpInPort} để nhận luồng');
         return;
@@ -177,16 +192,31 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     if (updated != null) {
       final sourceChanged = updated.source != _config.source;
-      setState(() => _config = updated);
+      setState(() {
+        _config = live_types.LiveConfig(
+          streamUrl: updated.streamUrl,
+          videoBitrate: updated.videoBitrate,
+          audioBitrate: updated.audioBitrate,
+          width: updated.width,
+          height: updated.height,
+          fps: updated.fps,
+          orientation: updated.orientation,
+          audioEnabled: updated.audioEnabled,
+          autoReconnect: updated.autoReconnect,
+          recordLocal: updated.recordLocal,
+          source: live_types.InputSourceX.fromKey(updated.source.key),
+          rtmpInPort: updated.rtmpInPort,
+          ingestViewEnabled: _ingestViewOn,
+        );
+      });
       await _saveConfig();
       if (sourceChanged) {
         if (_stats.streaming) await _bridge.stopStream();
-        await _bridge.stopPreview();
         setState(() {
           _zoom = 1.0;
           _showZoomSlider = false;
         });
-        await _bridge.startPreview(_config.source);
+        await _bridge.setPreviewSource(_config.source);
       }
     } else {
       // Có thể người dùng đã bật/tắt server RTMP trong trang cài đặt.
@@ -199,13 +229,33 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) setState(() {});
   }
 
+  Future<void> _toggleIngestView(bool enabled) async {
+    final ok = await _bridge.setIngestView(enabled, port: _config.rtmpInPort);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _ingestViewOn = enabled);
+      await _saveConfig();
+      _toast(enabled
+          ? 'Đang nhận luồng tại rtmp://<IP-máy-này>:${_config.rtmpInPort}/live'
+          : 'Đã tắt hiển thị luồng RTMP ingest');
+    } else {
+      _toast('Không mở được cổng ${_config.rtmpInPort} để nhận luồng');
+    }
+  }
+
   Future<void> _openOverlaySheet() async {
     setState(() => _editScore = true);
     final updated = await showModalBottomSheet<live_types.OverlayState>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => OverlaySheet(overlay: _overlay),
+      builder: (_) => OverlaySheet(
+        overlay: _overlay,
+        ingestEnabled: _ingestViewOn,
+        ingestPort: _config.rtmpInPort,
+        serverClients: _stats.serverClients,
+        onToggleIngest: _toggleIngestView,
+      ),
     );
     if (updated != null) {
       setState(() => _overlay = updated);
@@ -420,12 +470,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _sourceChip() {
+    final isHdmi = _config.source == live_types.InputSource.hdmi;
     final label = _config.source.label;
-    final color = switch (_config.source) {
-      live_types.InputSource.cam => const Color(0xFF3B82F6),
-      live_types.InputSource.hdmi => const Color(0xFF8B5CF6),
-      live_types.InputSource.rtmpIn => const Color(0xFF10B981),
-    };
+    final color = isHdmi ? const Color(0xFF8B5CF6) : const Color(0xFF3B82F6);
     return InkWell(
       borderRadius: BorderRadius.circular(20),
       onTap: _cycleSource,
@@ -440,23 +487,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              switch (_config.source) {
-                live_types.InputSource.cam => Icons.photo_camera_outlined,
-                live_types.InputSource.hdmi => Icons.usb,
-                live_types.InputSource.rtmpIn => Icons.download_outlined,
-              },
+              isHdmi ? Icons.usb : Icons.photo_camera_outlined,
               size: 13,
               color: color,
             ),
             const SizedBox(width: 4),
-            Text(label,
-                style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700)),
-            if (_config.source == live_types.InputSource.rtmpIn && _stats.serverRunning)
-              Padding(
-                padding: const EdgeInsets.only(left: 4),
-                child: Text('·${_stats.serverClients}',
-                    style: TextStyle(color: color, fontSize: 10.5)),
-              ),
+            Text(
+              label,
+              style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700),
+            ),
           ],
         ),
       ),
@@ -525,7 +564,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _roundBtn(
             icon: Icons.layers_outlined,
             label: 'Lớp',
-            active: _overlay.scoreVisible || _overlay.marqueeVisible || _overlay.logoVisible,
+            active: _overlay.scoreVisible ||
+                _overlay.marqueeVisible ||
+                _overlay.logoVisible ||
+                _ingestViewOn,
             onTap: _openOverlaySheet,
           ),
           _roundBtn(
@@ -653,24 +695,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _toast('Dừng live trước khi đổi nguồn hình');
       return;
     }
-    final order = live_types.InputSource.values;
-    final next = order[(order.indexOf(_config.source) + 1) % order.length];
+    final next = _config.source == live_types.InputSource.cam
+        ? live_types.InputSource.hdmi
+        : live_types.InputSource.cam;
     setState(() {
       _config.source = next;
       _zoom = 1.0;
       _showZoomSlider = false;
     });
     await _saveConfig();
-    if (next == live_types.InputSource.rtmpIn) {
-      final ok = await _bridge.startServer(_config.rtmpInPort);
-      _toast(ok
-          ? 'Đang nhận luồng tại rtmp://<IP-máy-này>:${_config.rtmpInPort}/live'
-          : 'Không mở được cổng ${_config.rtmpInPort}');
-    } else {
-      await _bridge.stopServer();
-    }
-    await _bridge.stopPreview();
-    await _bridge.startPreview(next);
+    await _bridge.setPreviewSource(next);
   }
 
   Future<void> _confirmExit() async {
