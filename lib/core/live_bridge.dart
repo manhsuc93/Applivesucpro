@@ -22,14 +22,21 @@ class LiveBridge {
   LiveStats get lastStats => _last;
 
   void listen() {
-    _sub ??= _events.receiveBroadcastStream().listen((dynamic event) {
-      if (event is Map) {
-        _last = LiveStats.fromMap(event);
-        if (!_statsCtrl.isClosed) _statsCtrl.add(_last);
-      }
-    }, onError: (Object _) {
-      // Kênh sự kiện chưa sẵn sàng (native chưa init) — bỏ qua, không làm sập UI.
-    });
+    if (_sub != null) return;
+    _sub = _events.receiveBroadcastStream().listen(
+      (dynamic event) {
+        if (event is Map) {
+          _last = LiveStats.fromMap(event);
+          if (!_statsCtrl.isClosed) _statsCtrl.add(_last);
+        }
+      },
+      onError: (Object _) {
+        // Kênh sự kiện chưa sẵn sàng (native chưa init) — bỏ qua, không làm sập UI.
+      },
+      onDone: () {
+        _sub = null;
+      },
+    );
   }
 
   Future<void> dispose() async {
@@ -52,8 +59,25 @@ class LiveBridge {
     await _invoke('initialize', {'previewId': textureId});
   }
 
+  /// Chỉ dùng cho nút chuyển nguồn trên preview: cam <-> hdmi (không nhận rtmp).
+  Future<bool> setPreviewSource(InputSource source) async {
+    final key = source == InputSource.hdmi ? 'hdmi' : 'cam';
+    final r = await _invoke('setPreviewSource', {'source': key});
+    return r is bool ? r : false;
+  }
+
+  /// Điều khiển hiển thị luồng RTMP ingest từ máy khác (dành cho nút trong overlay).
+  Future<bool> setIngestView(bool enabled, {int port = 1935}) async {
+    final r = await _invoke('setIngestView', {
+      'enabled': enabled,
+      'port': port,
+    });
+    return r is bool ? r : false;
+  }
+
   Future<void> startPreview(InputSource source) async {
-    await _invoke('startPreview', {'source': source.key});
+    final key = source == InputSource.hdmi ? 'hdmi' : 'cam';
+    await _invoke('startPreview', {'source': key});
   }
 
   Future<void> stopPreview() async {
