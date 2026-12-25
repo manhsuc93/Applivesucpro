@@ -24,8 +24,9 @@ class _SettingsPageState extends State<SettingsPage> {
     audioEnabled: widget.config.audioEnabled,
     autoReconnect: widget.config.autoReconnect,
     recordLocal: widget.config.recordLocal,
-    source: widget.config.source,
+    source: live_types.InputSourceX.fromKey(widget.config.source.key),
     rtmpInPort: widget.config.rtmpInPort,
+    ingestViewEnabled: widget.config.ingestViewEnabled,
   );
 
   late final TextEditingController _urlCtrl = TextEditingController(text: _cfg.streamUrl);
@@ -57,6 +58,7 @@ class _SettingsPageState extends State<SettingsPage> {
           TextButton(
             onPressed: () {
               _cfg.streamUrl = _urlCtrl.text.trim();
+              _cfg.rtmpInPort = int.tryParse(_portCtrl.text) ?? 1935;
               Navigator.of(context).pop(_cfg);
             },
             child: const Text('LƯU', style: TextStyle(fontWeight: FontWeight.w800)),
@@ -86,7 +88,10 @@ class _SettingsPageState extends State<SettingsPage> {
               value: live_types.LiveConfig.resolutions.contains(resLabel) ? resLabel : '1280x720',
               underline: const SizedBox.shrink(),
               items: live_types.LiveConfig.resolutions
-                  .map((r) => DropdownMenuItem(value: r, child: Text(r, style: const TextStyle(fontSize: 13.5))))
+                  .map((r) => DropdownMenuItem(
+                        value: r,
+                        child: Text(r, style: const TextStyle(fontSize: 13.5)),
+                      ))
                   .toList(),
               onChanged: (v) => v == null ? null : _applyResolution(v),
             ),
@@ -97,15 +102,20 @@ class _SettingsPageState extends State<SettingsPage> {
               value: live_types.LiveConfig.fpsOptions.contains(_cfg.fps) ? _cfg.fps : 30,
               underline: const SizedBox.shrink(),
               items: live_types.LiveConfig.fpsOptions
-                  .map((f) => DropdownMenuItem(value: f, child: Text('$f fps', style: const TextStyle(fontSize: 13.5))))
+                  .map((f) => DropdownMenuItem(
+                        value: f,
+                        child: Text('$f fps', style: const TextStyle(fontSize: 13.5)),
+                      ))
                   .toList(),
               onChanged: (v) => setState(() => _cfg.fps = v ?? 30),
             ),
           ),
           _row(
             'Bitrate video',
-            Text('${(_cfg.videoBitrate / 1000).round()} kbps',
-                style: const TextStyle(fontSize: 13, color: Colors.white70)),
+            Text(
+              '${(_cfg.videoBitrate / 1000).round()} kbps',
+              style: const TextStyle(fontSize: 13, color: Colors.white70),
+            ),
           ),
           Slider(
             value: _cfg.videoBitrate.toDouble().clamp(400000, 8000000),
@@ -151,47 +161,50 @@ class _SettingsPageState extends State<SettingsPage> {
             onChanged: (v) => setState(() => _cfg.recordLocal = v),
           ),
           const SizedBox(height: 8),
-          _section('Nguồn hình'),
+          _section('Nguồn hình preview'),
           _row(
             'Đang dùng',
             DropdownButton<live_types.InputSource>(
               value: _cfg.source,
               underline: const SizedBox.shrink(),
               items: live_types.InputSource.values
-                  .map((s) => DropdownMenuItem(value: s, child: Text(_sourceName(s), style: const TextStyle(fontSize: 13.5))))
+                  .map((s) => DropdownMenuItem(
+                        value: s,
+                        child: Text(_sourceName(s), style: const TextStyle(fontSize: 13.5)),
+                      ))
                   .toList(),
               onChanged: (v) => setState(() => _cfg.source = v ?? live_types.InputSource.cam),
             ),
           ),
-          if (_cfg.source == live_types.InputSource.rtmpIn) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _portCtrl,
-                    keyboardType: TextInputType.number,
-                    style: const TextStyle(fontSize: 13.5),
-                    decoration: const InputDecoration(
-                      labelText: 'Cổng RTMP nhận vào',
-                      border: OutlineInputBorder(),
-                      isDense: true,
-                    ),
-                    onChanged: (v) => _cfg.rtmpInPort = int.tryParse(v) ?? 1935,
+          const SizedBox(height: 8),
+          _section('Nhận RTMP từ máy khác (Overlay)'),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _portCtrl,
+                  keyboardType: TextInputType.number,
+                  style: const TextStyle(fontSize: 13.5),
+                  decoration: const InputDecoration(
+                    labelText: 'Cổng RTMP nhận vào',
+                    border: OutlineInputBorder(),
+                    isDense: true,
                   ),
+                  onChanged: (v) => _cfg.rtmpInPort = int.tryParse(v) ?? 1935,
                 ),
-                const SizedBox(width: 10),
-                FilledButton.tonal(
-                  onPressed: _toggleServer,
-                  child: Text(_serverOn ? 'ĐANG MỞ' : 'MỞ CỔNG'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Máy khác đẩy vào: rtmp://<IP-máy-này>:1935/live  (H.264 + AAC)',
-              style: TextStyle(fontSize: 11.5, color: Colors.white54),
-            ),
-          ],
+              ),
+              const SizedBox(width: 10),
+              FilledButton.tonal(
+                onPressed: _toggleServer,
+                child: Text(_serverOn ? 'ĐANG MỞ' : 'MỞ CỔNG'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Máy khác đẩy vào: rtmp://<IP-máy-này>:${_cfg.rtmpInPort}/live  (H.264 + AAC)',
+            style: const TextStyle(fontSize: 11.5, color: Colors.white54),
+          ),
           const SizedBox(height: 14),
           _section('Ghi chú'),
           const Text(
@@ -208,13 +221,15 @@ class _SettingsPageState extends State<SettingsPage> {
   String _sourceName(live_types.InputSource s) => switch (s) {
         live_types.InputSource.cam => 'Camera trong máy',
         live_types.InputSource.hdmi => 'HDMI / USB (UVC)',
-        live_types.InputSource.rtmpIn => 'Nhận RTMP từ máy khác',
       };
 
   Future<void> _toggleServer() async {
     if (_serverOn) {
       await LiveBridge.instance.stopServer();
-      setState(() => _serverOn = false);
+      setState(() {
+        _serverOn = false;
+        _cfg.ingestViewEnabled = false;
+      });
     } else {
       _cfg.rtmpInPort = int.tryParse(_portCtrl.text) ?? 1935;
       final ok = await LiveBridge.instance.startServer(_cfg.rtmpInPort);
