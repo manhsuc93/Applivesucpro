@@ -36,6 +36,11 @@ class _OverlaySheetState extends State<OverlaySheet> {
     setState(() {});
   }
 
+  void _setScoreX(double x) {
+    _ov.scoreX = x.clamp(0.0, 1.0);
+    _push();
+  }
+
   Future<void> _handleIngestSwitch(bool enabled) async {
     if (_togglingIngest) return;
     setState(() {
@@ -171,6 +176,8 @@ class _OverlaySheetState extends State<OverlaySheet> {
                               }),
                             ],
                           ),
+                          const SizedBox(height: 6),
+                          _scoreAlignRow(),
                           Row(
                             children: [
                               const Text('Cỡ', style: TextStyle(fontSize: 12.5)),
@@ -302,6 +309,38 @@ class _OverlaySheetState extends State<OverlaySheet> {
           ),
         );
       },
+    );
+  }
+
+  Widget _scoreAlignRow() {
+    Widget alignBtn(String label, IconData icon, double targetX) {
+      final active = (_ov.scoreX - targetX).abs() < 0.14;
+      return Expanded(
+        child: OutlinedButton.icon(
+          onPressed: () => _setScoreX(targetX),
+          icon: Icon(icon, size: 16),
+          label: Text(label, style: const TextStyle(fontSize: 12)),
+          style: OutlinedButton.styleFrom(
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+            foregroundColor: active ? Colors.white : Colors.white70,
+            backgroundColor: active ? const Color(0xFF2B3548) : Colors.transparent,
+            side: BorderSide(color: active ? const Color(0xFF60A5FA) : Colors.white24),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        const Text('Căn', style: TextStyle(fontSize: 12.5)),
+        const SizedBox(width: 10),
+        alignBtn('Trái', Icons.format_align_left, 0.08),
+        const SizedBox(width: 6),
+        alignBtn('Giữa', Icons.format_align_center, 0.50),
+        const SizedBox(width: 6),
+        alignBtn('Phải', Icons.format_align_right, 0.82),
+      ],
     );
   }
 
