@@ -286,6 +286,7 @@ class LiveEngine(
     fun setPreviewSource(source: String): Boolean {
         val target = if (source == "hdmi") "hdmi" else "cam"
         currentSource = target
+        useIngest = false
         val c = compositor
         val st = c?.cameraSurfaceTexture()
         if (c == null || st == null) {
@@ -340,8 +341,8 @@ class LiveEngine(
     }
 
     fun startPreview(source: String): Boolean {
-        if (source == "rtmp") return setIngestViewEnabled(true, ingestPort)
-        return setPreviewSource(source)
+        val normalized = if (source == "hdmi") "hdmi" else "cam"
+        return setPreviewSource(normalized)
     }
 
     fun stopPreview() {
