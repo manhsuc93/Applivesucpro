@@ -25,8 +25,9 @@ class RtmpIngestServer(
         fun onPublishStop()
     }
 
+    private val lock = Any()
     private var serverSocket: ServerSocket? = null
-    private var client: Socket? = null
+    @Volatile private var client: Socket? = null
     private var acceptThread: Thread? = null
 
     @Volatile
@@ -57,13 +58,19 @@ class RtmpIngestServer(
         while (running) {
             try {
                 val s = ss.accept()
-                if (client != null) {
-                    try { s.close() } catch (_: Exception) {}
-                    continue
+                var accepted = false
+                synchronized(lock) {
+                    if (!running || client != null) {
+                        runCatching { s.close() }
+                    } else {
+                        client = s
+                        hasClient = true
+                        accepted = true
+                    }
                 }
-                client = s
-                hasClient = true
-                Thread { handleClient(s) }.also { it.isDaemon = true; it.start() }
+                if (accepted) {
+                    Thread { handleClient(s) }.also { it.isDaemon = true; it.start() }
+                }
             } catch (e: Exception) {
                 if (running) onLog("accept lỗi: ${e.message ?: ""}")
             }
@@ -79,13 +86,24 @@ class RtmpIngestServer(
             handshake(inp, out)
             val reader = RtmpChunkReader(inp)
             val writer = RtmpChunkWriter(out)
-            var streamId = 1
-            val audioBuf = ByteArrayOutputStream()
+            val streamId = 1
             val videoBuf = ByteArrayOutputStream()
 
             while (running) {
                 val msg = reader.readMessage()
                 when (msg.type) {
+                    4 -> { // User Control Message (Ping -> Pong)
+                        if (msg.payload.size >= 6) {
+                            val eventType = ((msg.payload[0].toInt() and 0xFF) shl 8) or
+                                (msg.payload[1].toInt() and 0xFF)
+                            if (eventType == 6) {
+                                val resp = ByteArray(6)
+                                resp[0] = 0; resp[1] = 7
+                                System.arraycopy(msg.payload, 2, resp, 2, 4)
+                                runCatching { writer.writeMessage(2, 4, 0, 0, resp) }
+                            }
+                        }
+                    }
                     20, 17 -> { // AMF0 / AMF3 command
                         val rd = Amf0Reader(msg.payload, 0, msg.payload.size)
                         val values = ArrayList<Any?>()
@@ -97,41 +115,47 @@ class RtmpIngestServer(
                         when (cmd) {
                             "connect" -> {
                                 val txn = (values.getOrNull(1) as? Double) ?: 1.0
-                                // Window Acknowledgement Size (type 5, 4 bytes)
                                 val winAck = ByteBuffer.allocate(4).putInt(2_500_000).array()
                                 writer.writeMessage(2, 5, 0, 0, winAck)
-                                // Set Peer Bandwidth (type 6, 5 bytes)
                                 val peerBw = ByteBuffer.allocate(5).putInt(2_500_000).put(2).array()
                                 writer.writeMessage(2, 6, 0, 0, peerBw)
-                                // Set Chunk Size (type 1, 4 bytes)
                                 val chunkSize = 4096
                                 writer.applyChunkSize(chunkSize)
                                 val chunkMsg = ByteBuffer.allocate(4).putInt(chunkSize).array()
                                 writer.writeMessage(2, 1, 0, 0, chunkMsg)
 
-                                sendResult(writer, txn, mapOf(
-                                    "fmsVer" to "FMS/3,5,7,7009",
-                                    "capabilities" to 31.0,
-                                ), mapOf(
-                                    "level" to "status",
-                                    "code" to "NetConnection.Connect.Success",
-                                    "description" to "Connection succeeded.",
-                                    "objectEncoding" to 0.0,
-                                ))
+                                sendResult(
+                                    writer,
+                                    txn,
+                                    mapOf(
+                                        "fmsVer" to "FMS/3,5,7,7009",
+                                        "capabilities" to 31.0,
+                                    ),
+                                    mapOf(
+                                        "level" to "status",
+                                        "code" to "NetConnection.Connect.Success",
+                                        "description" to "Connection succeeded.",
+                                        "objectEncoding" to 0.0,
+                                    ),
+                                )
                             }
                             "createStream" -> {
                                 val txn = (values.getOrNull(1) as? Double) ?: 2.0
-                                writer.writeMessage(3, 20, 0, 0, command("_result", txn, listOf(null, streamId.toDouble())))
+                                writer.writeMessage(
+                                    3,
+                                    20,
+                                    0,
+                                    0,
+                                    command("_result", txn, listOf(null, streamId.toDouble())),
+                                )
                             }
                             "publish", "play" -> {
-                                val txn = (values.getOrNull(1) as? Double) ?: 0.0
                                 val onStatus = mapOf(
                                     "level" to "status",
                                     "code" to "NetStream.Publish.Start",
                                     "description" to "Start publishing.",
                                 )
                                 writer.writeMessage(3, 20, 0, 0, command("onStatus", 0.0, listOf(null, onStatus)))
-                                @Suppress("UNUSED_EXPRESSION") txn
                                 published = true
                                 listener.onPublishStart()
                                 onLog("client bắt đầu đẩy luồng")
@@ -181,9 +205,13 @@ class RtmpIngestServer(
             if (running) onLog("client ngắt: ${e.message ?: ""}")
         } finally {
             if (published) listener.onPublishStop()
-            hasClient = false
-            try { socket.close() } catch (_: Exception) {}
-            client = null
+            synchronized(lock) {
+                if (client === socket) {
+                    client = null
+                    hasClient = false
+                }
+            }
+            runCatching { socket.close() }
         }
     }
 
@@ -248,11 +276,18 @@ class RtmpIngestServer(
 
     fun stop() {
         running = false
-        try { serverSocket?.close() } catch (_: Exception) {}
-        try { client?.close() } catch (_: Exception) {}
+        val ss = serverSocket
+        val cl = synchronized(lock) {
+            val cur = client
+            client = null
+            hasClient = false
+            cur
+        }
         serverSocket = null
-        client = null
-        hasClient = false
+        runCatching { ss?.close() }
+        runCatching { cl?.close() }
+        runCatching { acceptThread?.interrupt() }
+        acceptThread = null
     }
 }
 
