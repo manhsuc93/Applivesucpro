@@ -19,9 +19,6 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
-  static const MethodChannel _engineChannel =
-      MethodChannel('com.zaka.livecast/core');
-
   final LiveBridge _bridge = LiveBridge.instance;
 
   live_types.LiveConfig _config = live_types.LiveConfig();
@@ -29,17 +26,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   live_types.LiveStats _stats = live_types.LiveStats.empty;
 
   StreamSubscription<live_types.LiveStats>? _statsSub;
-  Timer? _clockUiTimer;
   bool _previewReady = false;
   bool _micOn = true;
   bool _editScore = false;
   bool _ingestViewOn = false;
   double _zoom = 1.0;
   bool _showZoomSlider = false;
-
-  // Đồng hồ bấm giờ đơn giản đi kèm bảng tỉ số.
-  bool _clockRunning = false;
-  int _clockSeconds = 0;
 
   // Trạng thái kéo/zoom bàn tỉ số (theo toạ độ chuẩn hoá 0..1 của khung hình).
   double _gestureStartScale = 1;
@@ -138,49 +130,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return '$mm:$ss';
   }
 
-  String _formatClock(int totalSeconds) {
-    final mm = (totalSeconds ~/ 60).toString().padLeft(2, '0');
-    final ss = (totalSeconds % 60).toString().padLeft(2, '0');
-    return '$mm:$ss';
-  }
-
-  void _syncClockTimer() {
-    _clockUiTimer?.cancel();
-    if (!_clockRunning) return;
-    _clockUiTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || !_clockRunning) return;
-      setState(() => _clockSeconds++);
-    });
-  }
-
-  Future<void> _toggleClock() async {
-    final nextRunning = !_clockRunning;
-    setState(() => _clockRunning = nextRunning);
-    _syncClockTimer();
-    try {
-      await _engineChannel
-          .invokeMethod(nextRunning ? 'startClock' : 'pauseClock');
-    } on MissingPluginException {
-      await _bridge.applyOverlay(_overlay);
-    } catch (_) {}
-  }
-
-  Future<void> _resetClock() async {
-    _clockUiTimer?.cancel();
-    setState(() {
-      _clockRunning = false;
-      _clockSeconds = 0;
-    });
-    try {
-      await _engineChannel.invokeMethod('resetClock');
-    } on MissingPluginException {
-      await _bridge.applyOverlay(_overlay);
-    } catch (_) {}
-  }
-
   @override
   void dispose() {
-    _clockUiTimer?.cancel();
     _statsSub?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -339,11 +290,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               children: [
                 _topBar(live, compact: isLandscape),
                 const Spacer(),
-                if (_overlay.scoreVisible)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _clockControlBar(compact: isLandscape),
-                  ),
                 if (_showZoomSlider &&
                     _config.source == live_types.InputSource.cam)
                   Padding(
@@ -361,70 +307,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               top: isLandscape ? 58 : 76,
               child: _errorBanner(_stats.error!),
             ),
-        ],
-      ),
-    );
-  }
-
-  Widget _clockControlBar({bool compact = false}) {
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: compact ? 12 : 10,
-        vertical: compact ? 4 : 6,
-      ),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            Icons.timer_outlined,
-            size: 16,
-            color: _clockRunning ? const Color(0xFFFF6E6A) : Colors.white70,
-          ),
-          const SizedBox(width: 6),
-          Text(
-            _formatClock(_clockSeconds),
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              fontFeatures: [FontFeature.tabularFigures()],
-            ),
-          ),
-          const SizedBox(width: 10),
-          SizedBox(
-            height: 28,
-            child: FilledButton.tonal(
-              style: FilledButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                visualDensity: VisualDensity.compact,
-              ),
-              onPressed: _toggleClock,
-              child: Text(
-                _clockRunning ? 'Tạm dừng' : 'Start',
-                style:
-                    const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          SizedBox(
-            height: 28,
-            child: OutlinedButton(
-              style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 10),
-                foregroundColor: Colors.white70,
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.25)),
-                visualDensity: VisualDensity.compact,
-              ),
-              onPressed: _resetClock,
-              child: const Text('Reset', style: TextStyle(fontSize: 11.5)),
-            ),
-          ),
         ],
       ),
     );
