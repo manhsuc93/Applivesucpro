@@ -1,6 +1,7 @@
 package com.zaka.livecast.rtmp
 
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -156,7 +157,7 @@ class RtmpPublisher(
         var off = 0
         while (off < buf.size) {
             val n = inp.read(buf, off, buf.size - off)
-            if (n < 0) throw java.io.EOFException("RTMP stream closed")
+            if (n < 0) throw EOFException("RTMP stream closed")
             off += n
         }
     }
