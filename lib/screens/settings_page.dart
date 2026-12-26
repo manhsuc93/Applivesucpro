@@ -51,6 +51,7 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     final resLabel = '${_cfg.width}x${_cfg.height}';
+    final isStreaming = LiveBridge.instance.lastStats.streaming;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Cài đặt'),
@@ -176,6 +177,14 @@ class _SettingsPageState extends State<SettingsPage> {
               onChanged: (v) => setState(() => _cfg.source = v ?? live_types.InputSource.cam),
             ),
           ),
+          if (isStreaming)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 4),
+              child: Text(
+                'Đang LIVE: đổi nguồn CAM / HDMI sẽ chuyển trực tiếp không ngắt luồng.',
+                style: TextStyle(fontSize: 11.5, color: Color(0xFF34D399)),
+              ),
+            ),
           const SizedBox(height: 8),
           _section('Nhận RTMP từ máy khác (Overlay)'),
           Row(
@@ -208,6 +217,7 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 14),
           _section('Ghi chú'),
           const Text(
+            '• Đổi nguồn CAM ↔ HDMI hoạt động cả khi đang LIVE.\n'
             '• Đổi hướng khung sẽ áp dụng từ lần LIVE kế tiếp.\n'
             '• Bitrate thấp (≤1200 kbps) phù hợp mạng 4G yếu.\n'
             '• Nguồn HDMI cần bộ thu UVC cắm qua USB-OTG (Android).',
