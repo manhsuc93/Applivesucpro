@@ -7,22 +7,11 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
-import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.TimeUnit
 
 class RtmpPublisher(
     private val url: String,
     private val onLog: (String) -> Unit = {},
 ) {
-    private data class OutPacket(
-        val csid: Int,
-        val type: Int,
-        val streamId: Int,
-        val ts: Int,
-        val payload: ByteArray,
-        val isKeyframe: Boolean = false,
-    )
-
     private var socket: Socket? = null
     private var input: InputStream? = null
     private var output: OutputStream? = null
@@ -36,18 +25,13 @@ class RtmpPublisher(
     private var startTime = 0L
     private val sendLock = Any()
 
-    private val sendQueue = ArrayBlockingQueue<OutPacket>(180)
-    private var writerThread: Thread? = null
-    private var readerThread: Thread? = null
-
     @Volatile var connected = false; private set
     @Volatile private var closed = false
+    private var readerThread: Thread? = null
 
     fun connect(timeoutMs: Int = 9000): Boolean {
         closed = false
         connected = false
-        sendQueue.clear()
-
         if (url.trim().startsWith("rtmps://")) {
             onLog("Chưa hỗ trợ RTMPS (TLS); vui lòng dùng rtmp://")
             return false
@@ -75,7 +59,6 @@ class RtmpPublisher(
             reader = r
             writer = w
 
-            // Gửi WindowAcknowledgementSize (type 5) + connect trước khi đổi chunk size
             val winAck = ByteBuffer.allocate(4).putInt(2_500_000).array()
             synchronized(sendLock) {
                 w.writeMessage(2, 5, 0, 0, winAck)
@@ -101,7 +84,6 @@ class RtmpPublisher(
                 onLog("server không trả _result cho connect")
             }
 
-            // Đổi chunk size sang 4096 sau connect
             val chunkSize = 4096
             val chunkMsg = ByteBuffer.allocate(4).putInt(chunkSize).array()
             synchronized(sendLock) {
@@ -133,7 +115,6 @@ class RtmpPublisher(
             startTime = System.currentTimeMillis()
             connected = true
             socket?.soTimeout = 0
-            startWriterLoop()
             startKeepAlive()
             onLog("đã publish $tcUrl/$streamKey (streamId=$streamId)")
             true
@@ -219,31 +200,11 @@ class RtmpPublisher(
         }
     }
 
-    private fun startWriterLoop() {
-        writerThread = Thread {
-            val w = writer ?: return@Thread
-            try {
-                while (!closed && connected) {
-                    val pkt = sendQueue.poll(250, TimeUnit.MILLISECONDS) ?: continue
-                    if (!connected || closed) break
-                    synchronized(sendLock) {
-                        w.writeMessage(pkt.csid, pkt.type, pkt.streamId, pkt.ts, pkt.payload)
-                    }
-                }
-            } catch (e: Exception) {
-                if (!closed) {
-                    connected = false
-                    onLog("gửi dữ liệu lỗi: ${e.message ?: ""}")
-                }
-            }
-        }.also { it.isDaemon = true; it.start() }
-    }
-
     private fun startKeepAlive() {
         readerThread = Thread {
             val r = reader
             try {
-                while (!closed && r != null) {
+                while (!closed && connected && r != null) {
                     val msg = r.readMessage()
                     if (msg.type == 4 && msg.payload.size >= 6) {
                         val eventType = ((msg.payload[0].toInt() and 0xFF) shl 8) or (msg.payload[1].toInt() and 0xFF)
@@ -251,10 +212,10 @@ class RtmpPublisher(
                             val resp = ByteArray(6)
                             resp[0] = 0; resp[1] = 7
                             System.arraycopy(msg.payload, 2, resp, 2, 4)
-                            enqueue(2, 4, 0, 0, resp, control = true)
+                            synchronized(sendLock) {
+                                if (!closed && connected) writer?.writeMessage(2, 4, 0, 0, resp)
+                            }
                         }
-                    } else if (msg.type == 5 && msg.payload.size >= 4) {
-                        enqueue(2, 3, 0, 0, msg.payload.copyOf(4), control = true)
                     }
                 }
             } catch (_: Exception) {
@@ -281,7 +242,7 @@ class RtmpPublisher(
         Amf0.prop(bo, "audiocodecid", 10.0)
         Amf0.prop(bo, "encoder", "LiveCast Sucpro")
         Amf0.objEnd(bo)
-        write(Flv.TYPE_META, bo.toByteArray(), 0, control = true)
+        write(Flv.TYPE_META, bo.toByteArray(), 0)
     }
 
     fun sendVideoConfig(sps: ByteArray, pps: ByteArray) {
@@ -296,17 +257,17 @@ class RtmpPublisher(
         bo.write((sps.size ushr 8) and 0xFF); bo.write(sps.size and 0xFF); bo.write(sps)
         bo.write(1)
         bo.write((pps.size ushr 8) and 0xFF); bo.write(pps.size and 0xFF); bo.write(pps)
-        write(Flv.TYPE_VIDEO, Flv.videoPayload(true, true, 0, bo.toByteArray()), 0, control = true)
+        write(Flv.TYPE_VIDEO, Flv.videoPayload(true, true, 0, bo.toByteArray()), 0)
     }
 
     fun sendAudioConfig(asc: ByteArray) {
         if (asc.isEmpty()) return
-        write(Flv.TYPE_AUDIO, Flv.audioPayload(true, asc), 0, control = true)
+        write(Flv.TYPE_AUDIO, Flv.audioPayload(true, asc), 0)
     }
 
     fun sendVideo(data: ByteArray, isKeyframe: Boolean, ptsUs: Long) {
         val ts = ((ptsUs / 1000).toInt()).coerceAtLeast(0)
-        write(Flv.TYPE_VIDEO, Flv.videoPayload(isKeyframe, false, 0, data), ts, isKeyframe = isKeyframe)
+        write(Flv.TYPE_VIDEO, Flv.videoPayload(isKeyframe, false, 0, data), ts)
     }
 
     fun sendAudio(data: ByteArray, ptsUs: Long) {
@@ -314,44 +275,26 @@ class RtmpPublisher(
         write(Flv.TYPE_AUDIO, Flv.audioPayload(false, data), ts)
     }
 
-    private fun write(type: Int, payload: ByteArray, ts: Int, isKeyframe: Boolean = false, control: Boolean = false) {
+    private fun write(type: Int, payload: ByteArray, ts: Int) {
+        val w = writer ?: return
         if (!connected || closed) return
-        val csid = if (control) 2 else if (type == Flv.TYPE_AUDIO) 4 else 6
-        enqueue(csid, type, streamId, ts, payload, isKeyframe = isKeyframe, control = control)
-    }
-
-    private fun enqueue(
-        csid: Int,
-        type: Int,
-        sid: Int,
-        ts: Int,
-        payload: ByteArray,
-        isKeyframe: Boolean = false,
-        control: Boolean = false,
-    ) {
-        if (closed) return
-        val pkt = OutPacket(csid, type, sid, ts, payload, isKeyframe)
-        if (sendQueue.offer(pkt)) return
-        if (control) {
-            sendQueue.poll()
-            sendQueue.offer(pkt)
-            return
-        }
-        if (type == Flv.TYPE_VIDEO && !isKeyframe) {
-            // Bỏ bớt P-frame cũ khi mạng nghẽn để giữ độ trễ và tránh dồn RAM
-            sendQueue.poll()
-            sendQueue.offer(pkt)
+        try {
+            synchronized(sendLock) {
+                if (!connected || closed) return
+                w.writeMessage(if (type == Flv.TYPE_AUDIO) 4 else 6, type, streamId, ts, payload)
+            }
+        } catch (e: Exception) {
+            if (!closed) {
+                connected = false
+                onLog("gửi dữ liệu lỗi: ${e.message ?: ""}")
+            }
         }
     }
 
     fun close() {
         closed = true
         connected = false
-        sendQueue.clear()
-        runCatching { writerThread?.interrupt() }
-        runCatching { readerThread?.interrupt() }
         runCatching { socket?.close() }
-        writerThread = null
         readerThread = null
         socket = null
         input = null
