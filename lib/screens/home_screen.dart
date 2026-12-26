@@ -30,6 +30,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _micOn = true;
   bool _editScore = false;
   bool _ingestViewOn = false;
+  bool _switchingSource = false;
   double _zoom = 1.0;
   bool _showZoomSlider = false;
 
@@ -188,11 +189,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openSettings() async {
+    final prevSource = _config.source;
     final updated = await Navigator.of(context).push<live_types.LiveConfig>(
       MaterialPageRoute(builder: (_) => SettingsPage(config: _config)),
     );
     if (updated != null) {
-      final sourceChanged = updated.source != _config.source;
+      final sourceChanged = updated.source != prevSource;
       setState(() {
         _config = live_types.LiveConfig(
           streamUrl: updated.streamUrl,
@@ -209,17 +211,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           rtmpInPort: updated.rtmpInPort,
           ingestViewEnabled: _ingestViewOn,
         );
-      });
-      await _saveConfig();
-      if (sourceChanged) {
-        if (_stats.streaming) await _bridge.stopStream();
-        if (!mounted) return;
-        setState(() {
+        if (sourceChanged) {
           _zoom = 1.0;
           _showZoomSlider = false;
-        });
-        await _bridge.setPreviewSource(_config.source);
+        }
+      });
+      if (sourceChanged) {
+        final ok = await _bridge.setPreviewSource(_config.source);
+        if (!mounted) return;
+        if (!ok && _config.source == live_types.InputSource.hdmi) {
+          setState(() => _config.source = prevSource);
+          await _bridge.setPreviewSource(prevSource);
+          _toast('Không tìm thấy thiết bị UVC HDMI');
+        }
       }
+      await _saveConfig();
     } else {
       await _refreshServerState();
     }
@@ -487,7 +493,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final color = isHdmi ? const Color(0xFF8B5CF6) : const Color(0xFF3B82F6);
     return InkWell(
       borderRadius: BorderRadius.circular(20),
-      onTap: _cycleSource,
+      onTap: _switchingSource ? null : _cycleSource,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
@@ -697,20 +703,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _cycleSource() async {
-    if (_stats.streaming) {
-      _toast('Dừng live trước khi đổi nguồn hình');
-      return;
-    }
-    final next = _config.source == live_types.InputSource.cam
+    if (_switchingSource) return;
+    final prev = _config.source;
+    final next = prev == live_types.InputSource.cam
         ? live_types.InputSource.hdmi
         : live_types.InputSource.cam;
     setState(() {
+      _switchingSource = true;
       _config.source = next;
       _zoom = 1.0;
       _showZoomSlider = false;
     });
-    await _saveConfig();
-    await _bridge.setPreviewSource(next);
+    try {
+      final ok = await _bridge.setPreviewSource(next);
+      if (!mounted) return;
+      if (!ok && next == live_types.InputSource.hdmi) {
+        setState(() => _config.source = prev);
+        await _bridge.setPreviewSource(prev);
+        _toast('Không tìm thấy thiết bị UVC HDMI');
+        return;
+      }
+      await _saveConfig();
+    } finally {
+      if (mounted) {
+        setState(() => _switchingSource = false);
+      }
+    }
   }
 
   Future<void> _confirmExit() async {
