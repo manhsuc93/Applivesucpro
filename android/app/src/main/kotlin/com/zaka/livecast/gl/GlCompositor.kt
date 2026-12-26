@@ -55,6 +55,11 @@ class GlCompositor {
 
     private val texMatrix = FloatArray(16)
     private val identity = FloatArray(16)
+    private val camTransform = FloatArray(16)
+    private val combinedMatrix = FloatArray(16)
+    private val pipMatrix = FloatArray(16)
+    private val quadVertices = FloatArray(16)
+
     private var viewW = 1280
     private var viewH = 720
     private var encW = 0
@@ -69,9 +74,18 @@ class GlCompositor {
     var ready = false
         private set
 
-    private val quad = floatArrayOf(-1f, -1f, 0f, 1f, 1f, -1f, 1f, 1f, -1f, 1f, 0f, 0f, 1f, 1f, 1f, 0f)
+    private val quad = floatArrayOf(
+        -1f, -1f, 0f, 1f,
+        1f, -1f, 1f, 1f,
+        -1f, 1f, 0f, 0f,
+        1f, 1f, 1f, 0f,
+    )
     private var quadBuffer: FloatBuffer = ByteBuffer.allocateDirect(quad.size * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(quad); position(0) }
+    private val baseQuadBuffer: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer()
+    private val subQuadBuffer: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer()
 
     fun attachEncoderSurface(surface: Surface, w: Int, h: Int): Boolean {
         if (!ready || !surface.isValid) return false
@@ -91,6 +105,8 @@ class GlCompositor {
             runCatching { EGL14.eglDestroySurface(display, encoderSurface) }
             encoderSurface = EGL14.EGL_NO_SURFACE
         }
+        encW = 0
+        encH = 0
     }
 
     fun init(preview: Surface, encoder: Surface?, srcWidth: Int, srcHeight: Int): Boolean {
@@ -366,23 +382,28 @@ class GlCompositor {
         val offset = ((effectiveOffset % 360) + 360) % 360
         if (offset == 0 && !mirrorFrontCamera) return
 
-        val transform = FloatArray(16)
-        Matrix.setIdentityM(transform, 0)
-        Matrix.translateM(transform, 0, 0.5f, 0.5f, 0f)
+        Matrix.setIdentityM(camTransform, 0)
+        Matrix.translateM(camTransform, 0, 0.5f, 0.5f, 0f)
         if (offset != 0) {
-            Matrix.rotateM(transform, 0, offset.toFloat(), 0f, 0f, 1f)
+            Matrix.rotateM(camTransform, 0, offset.toFloat(), 0f, 0f, 1f)
         }
         if (mirrorFrontCamera) {
-            Matrix.scaleM(transform, 0, -1f, 1f, 1f)
+            Matrix.scaleM(camTransform, 0, -1f, 1f, 1f)
         }
-        Matrix.translateM(transform, 0, -0.5f, -0.5f, 0f)
+        Matrix.translateM(camTransform, 0, -0.5f, -0.5f, 0f)
 
-        val combined = FloatArray(16)
-        Matrix.multiplyMM(combined, 0, texMatrix, 0, transform, 0)
-        System.arraycopy(combined, 0, texMatrix, 0, 16)
+        Matrix.multiplyMM(combinedMatrix, 0, texMatrix, 0, camTransform, 0)
+        System.arraycopy(combinedMatrix, 0, texMatrix, 0, 16)
     }
 
-    private fun renderTo(target: EGLSurface, targetW: Int, targetH: Int, tex: Int, useIngest: Boolean, showPip: Boolean) {
+    private fun renderTo(
+        target: EGLSurface,
+        targetW: Int,
+        targetH: Int,
+        tex: Int,
+        useIngest: Boolean,
+        showPip: Boolean,
+    ) {
         if (!makeCurrent(target)) return
         GLES20.glViewport(0, 0, targetW, targetH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
@@ -395,9 +416,9 @@ class GlCompositor {
         drawOes(tex, texMatrix, sx, sy)
 
         if (showPip && pipTexture != null) {
-            val m = FloatArray(16)
-            runCatching { pipTexture?.getTransformMatrix(m) }.onFailure { Matrix.setIdentityM(m, 0) }
-            drawOesSub(pipTexId, m, 0.28f, 0.28f)
+            runCatching { pipTexture?.getTransformMatrix(pipMatrix) }
+                .onFailure { Matrix.setIdentityM(pipMatrix, 0) }
+            drawOesSub(pipTexId, pipMatrix, 0.28f, 0.28f)
         }
 
         val bmp = overlayBitmap
@@ -453,6 +474,8 @@ class GlCompositor {
         GLES20.glEnableVertexAttribArray(aTexOes)
         GLES20.glVertexAttribPointer(aTexOes, 2, GLES20.GL_FLOAT, false, 16, verts)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(aPosOes)
+        GLES20.glDisableVertexAttribArray(aTexOes)
     }
 
     private fun draw2d(texId: Int) {
@@ -477,25 +500,25 @@ class GlCompositor {
     }
 
     private fun baseQuad(sx: Float, sy: Float, ox: Float, oy: Float): FloatBuffer {
-        val v = floatArrayOf(
-            -sx + ox, -sy + oy, 0f, 0f,
-            sx + ox, -sy + oy, 1f, 0f,
-            -sx + ox, sy + oy, 0f, 1f,
-            sx + ox, sy + oy, 1f, 1f,
-        )
-        return ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder())
-            .asFloatBuffer().apply { put(v); position(0) }
+        quadVertices[0] = -sx + ox; quadVertices[1] = -sy + oy; quadVertices[2] = 0f; quadVertices[3] = 0f
+        quadVertices[4] = sx + ox;  quadVertices[5] = -sy + oy; quadVertices[6] = 1f; quadVertices[7] = 0f
+        quadVertices[8] = -sx + ox; quadVertices[9] = sy + oy;  quadVertices[10] = 0f; quadVertices[11] = 1f
+        quadVertices[12] = sx + ox; quadVertices[13] = sy + oy;  quadVertices[14] = 1f; quadVertices[15] = 1f
+        baseQuadBuffer.clear()
+        baseQuadBuffer.put(quadVertices)
+        baseQuadBuffer.position(0)
+        return baseQuadBuffer
     }
 
     private fun subQuad(cx: Float, cy: Float, w: Float, h: Float): FloatBuffer {
-        val v = floatArrayOf(
-            cx, cy, 0f, 0f,
-            cx + w, cy, 1f, 0f,
-            cx, cy + h, 0f, 1f,
-            cx + w, cy + h, 1f, 1f,
-        )
-        return ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder())
-            .asFloatBuffer().apply { put(v); position(0) }
+        quadVertices[0] = cx;     quadVertices[1] = cy;     quadVertices[2] = 0f; quadVertices[3] = 0f
+        quadVertices[4] = cx + w; quadVertices[5] = cy;     quadVertices[6] = 1f; quadVertices[7] = 0f
+        quadVertices[8] = cx;     quadVertices[9] = cy + h; quadVertices[10] = 0f; quadVertices[11] = 1f
+        quadVertices[12] = cx + w; quadVertices[13] = cy + h; quadVertices[14] = 1f; quadVertices[15] = 1f
+        subQuadBuffer.clear()
+        subQuadBuffer.put(quadVertices)
+        subQuadBuffer.position(0)
+        return subQuadBuffer
     }
 
     fun release() {
@@ -511,6 +534,15 @@ class GlCompositor {
         ingestTexture = null
         pipTexture = null
         if (display != EGL14.EGL_NO_DISPLAY) {
+            runCatching {
+                EGL14.eglMakeCurrent(display, previewSurface, previewSurface, context)
+                val texIds = intArrayOf(cameraTexId, ingestTexId, pipTexId, overlayTexId).filter { it != 0 }.toIntArray()
+                if (texIds.isNotEmpty()) GLES20.glDeleteTextures(texIds.size, texIds, 0)
+                if (oesProgram != 0) GLES20.glDeleteProgram(oesProgram)
+                if (tex2dProgram != 0) GLES20.glDeleteProgram(tex2dProgram)
+            }
+            cameraTexId = 0; ingestTexId = 0; pipTexId = 0; overlayTexId = 0
+            oesProgram = 0; tex2dProgram = 0
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
             if (previewSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, previewSurface)
             if (encoderSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, encoderSurface)
@@ -519,6 +551,8 @@ class GlCompositor {
         }
         previewSurface = EGL14.EGL_NO_SURFACE
         encoderSurface = EGL14.EGL_NO_SURFACE
+        encW = 0
+        encH = 0
         display = EGL14.EGL_NO_DISPLAY
         context = EGL14.EGL_NO_CONTEXT
     }
