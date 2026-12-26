@@ -116,11 +116,13 @@ class OverlayComposer(
 
     // Đồng hồ bấm giờ đơn giản (tính bằng giây)
     @Volatile var clockVisible = false
+        private set
     @Volatile var clockRunning = false
+        private set
     private var clockElapsedSec = 0.0
     private var syncedFromSpec = false
 
-    fun setClockVisible(visible: Boolean) {
+    fun updateClockVisible(visible: Boolean) {
         clockVisible = visible
     }
 
