@@ -12,6 +12,7 @@ import java.nio.ByteBuffer
 class RtmpPublisher(
     private val url: String,
     private val onLog: (String) -> Unit = {},
+    private val onDisconnected: (() -> Unit)? = null,
 ) {
     private var socket: Socket? = null
     private var input: InputStream? = null
@@ -24,6 +25,8 @@ class RtmpPublisher(
     private var tcUrl = url
     private var streamId = 1
     private var startTime = 0L
+    private var lastVideoTs = 0
+    private var lastAudioTs = 0
     private val sendLock = Any()
 
     @Volatile var connected = false; private set
@@ -33,6 +36,8 @@ class RtmpPublisher(
     fun connect(timeoutMs: Int = 9000): Boolean {
         closed = false
         connected = false
+        lastVideoTs = 0
+        lastAudioTs = 0
         if (url.trim().startsWith("rtmps://")) {
             onLog("Chưa hỗ trợ RTMPS (TLS); vui lòng dùng rtmp://")
             return false
@@ -65,18 +70,24 @@ class RtmpPublisher(
                 w.writeMessage(2, 5, 0, 0, winAck)
             }
 
-            val connectPayload = commandPayload("connect", 1.0, listOf(mapOf(
-                "app" to app,
-                "type" to "nonprivate",
-                "flashVer" to "FMLE/3.0 (compatible; FMSc/1.0)",
-                "tcUrl" to tcUrl,
-                "fpad" to false,
-                "capabilities" to 15.0,
-                "audioCodecs" to 4071.0,
-                "videoCodecs" to 252.0,
-                "videoFunction" to 1.0,
-                "objectEncoding" to 0.0,
-            )))
+            val connectPayload = commandPayload(
+                "connect",
+                1.0,
+                listOf(
+                    mapOf(
+                        "app" to app,
+                        "type" to "nonprivate",
+                        "flashVer" to "FMLE/3.0 (compatible; FMSc/1.0)",
+                        "tcUrl" to tcUrl,
+                        "fpad" to false,
+                        "capabilities" to 15.0,
+                        "audioCodecs" to 4071.0,
+                        "videoCodecs" to 252.0,
+                        "videoFunction" to 1.0,
+                        "objectEncoding" to 0.0,
+                    )
+                ),
+            )
             synchronized(sendLock) {
                 w.writeMessage(3, 20, 0, 0, connectPayload)
             }
@@ -103,7 +114,13 @@ class RtmpPublisher(
             }
 
             synchronized(sendLock) {
-                w.writeMessage(3, 20, streamId, 0, commandPayload("publish", 3.0, listOf(null, streamKey, "live")))
+                w.writeMessage(
+                    3,
+                    20,
+                    streamId,
+                    0,
+                    commandPayload("publish", 3.0, listOf(null, streamKey, "live")),
+                )
             }
             val status = readCommand(3000, "onStatus")
             val statusCode = extractStatusCode(status)
@@ -202,10 +219,10 @@ class RtmpPublisher(
     }
 
     private fun startKeepAlive() {
+        val r = reader ?: return
         readerThread = Thread {
-            val r = reader
             try {
-                while (!closed && connected && r != null) {
+                while (!closed && connected) {
                     val msg = r.readMessage()
                     if (msg.type == 4 && msg.payload.size >= 6) {
                         val eventType = ((msg.payload[0].toInt() and 0xFF) shl 8) or (msg.payload[1].toInt() and 0xFF)
@@ -223,6 +240,7 @@ class RtmpPublisher(
                 if (!closed) {
                     connected = false
                     onLog("mất kết nối RTMP")
+                    onDisconnected?.invoke()
                 }
             }
         }.also { it.isDaemon = true; it.start() }
@@ -267,41 +285,59 @@ class RtmpPublisher(
     }
 
     fun sendVideo(data: ByteArray, isKeyframe: Boolean, ptsUs: Long) {
-        val ts = ((ptsUs / 1000).toInt()).coerceAtLeast(0)
+        val rawTs = ((ptsUs / 1000).toInt()).coerceAtLeast(0)
+        val ts = synchronized(sendLock) {
+            if (rawTs < lastVideoTs) lastVideoTs else { lastVideoTs = rawTs; rawTs }
+        }
         write(Flv.TYPE_VIDEO, Flv.videoPayload(isKeyframe, false, 0, data), ts)
     }
 
     fun sendAudio(data: ByteArray, ptsUs: Long) {
-        val ts = ((ptsUs / 1000).toInt()).coerceAtLeast(0)
+        val rawTs = ((ptsUs / 1000).toInt()).coerceAtLeast(0)
+        val ts = synchronized(sendLock) {
+            if (rawTs < lastAudioTs) lastAudioTs else { lastAudioTs = rawTs; rawTs }
+        }
         write(Flv.TYPE_AUDIO, Flv.audioPayload(false, data), ts)
     }
 
     private fun write(type: Int, payload: ByteArray, ts: Int) {
-        val w = writer ?: return
         if (!connected || closed) return
-        try {
-            synchronized(sendLock) {
-                if (!connected || closed) return
+        var lost = false
+        synchronized(sendLock) {
+            val w = writer ?: return
+            if (!connected || closed) return
+            try {
                 w.writeMessage(if (type == Flv.TYPE_AUDIO) 4 else 6, type, streamId, ts, payload)
-            }
-        } catch (e: Exception) {
-            if (!closed) {
-                connected = false
-                onLog("gửi dữ liệu lỗi: ${e.message ?: ""}")
+            } catch (e: Exception) {
+                if (!closed) {
+                    connected = false
+                    lost = true
+                    onLog("gửi dữ liệu lỗi: ${e.message ?: ""}")
+                }
             }
         }
+        if (lost) onDisconnected?.invoke()
     }
 
     fun close() {
         closed = true
         connected = false
-        runCatching { socket?.close() }
-        readerThread = null
-        socket = null
-        input = null
-        output = null
-        reader = null
-        writer = null
+        val s: Socket?
+        val rt: Thread?
+        synchronized(sendLock) {
+            s = socket
+            rt = readerThread
+            socket = null
+            input = null
+            output = null
+            reader = null
+            writer = null
+            readerThread = null
+        }
+        runCatching { s?.close() }
+        if (rt != null && rt !== Thread.currentThread()) {
+            runCatching { rt.join(400) }
+        }
     }
 
     private class Parsed(val host: String, val port: Int, val app: String, val key: String, val tcUrl: String)
