@@ -20,6 +20,7 @@ import com.zaka.livecast.overlay.OverlayComposer
 import com.zaka.livecast.overlay.OverlaySpec
 import com.zaka.livecast.rtmp.RtmpIngestServer
 import com.zaka.livecast.rtmp.RtmpPublisher
+import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
@@ -131,7 +132,11 @@ class LiveEngine(
     private var compositor: GlCompositor? = null
     private var camera: Camera2Source? = null
     private var overlayComposer: OverlayComposer? = null
+    @Volatile private var overlayRawJson: String? = null
     @Volatile private var overlaySpec = OverlaySpec(null)
+    @Volatile private var clockVisibleState = false
+    @Volatile private var clockRunningState = false
+    @Volatile private var clockSecondsState = 0
     private var pipPlayer: MediaPlayer? = null
 
     private var publisher: RtmpPublisher? = null
@@ -243,6 +248,7 @@ class LiveEngine(
                     }
                     compositor = c
                     val composer = OverlayComposer(ow, oh, context)
+                    syncClockToComposer(composer)
                     overlayComposer = composer
                     c.setOverlay(composer.bitmap)
                     renderOverlayFrame(0f)
@@ -274,26 +280,84 @@ class LiveEngine(
         gl?.post(renderRunnable)
     }
 
+    private fun syncClockToComposer(composer: OverlayComposer) {
+        composer.setClockVisible(clockVisibleState)
+        if (clockSecondsState == 0 && !clockRunningState) {
+            composer.resetClock()
+            composer.setClockVisible(clockVisibleState)
+        }
+    }
+
+    private fun buildOverlaySpecWithClock(rawJson: String?): OverlaySpec {
+        val base = if (rawJson.isNullOrEmpty()) JSONObject() else runCatching { JSONObject(rawJson) }.getOrElse { JSONObject() }
+        base.put("clockVisible", clockVisibleState)
+        base.put("clockRunning", clockRunningState)
+        base.put("clockSeconds", clockSecondsState)
+        return OverlaySpec(base.toString())
+    }
+
     private fun renderOverlayFrame(dt: Float) {
         val (ow, oh) = effectiveSize()
         var composer = overlayComposer
         if (composer == null || composer.bitmap.width != ow || composer.bitmap.height != oh) {
+            val prevSec = composer?.clockSeconds() ?: clockSecondsState
+            clockSecondsState = prevSec
             overlayComposer?.release()
             composer = OverlayComposer(ow, oh, context)
+            overlaySpec = buildOverlaySpecWithClock(overlayRawJson)
+            composer.setClockVisible(clockVisibleState)
             overlayComposer = composer
             compositor?.setOverlay(composer.bitmap)
         }
         composer.render(overlaySpec, dt)
+        clockSecondsState = composer.clockSeconds()
         compositor?.notifyOverlayChanged()
     }
 
     fun setOverlay(json: String) {
+        overlayRawJson = json
         val oldVideo = overlaySpec.videoPath
-        overlaySpec = OverlaySpec(json)
+        val parsed = OverlaySpec(json)
+        clockVisibleState = parsed.clockVisible
+        clockRunningState = parsed.clockRunning
+        clockSecondsState = parsed.clockSeconds
+        overlaySpec = parsed
         if (oldVideo != overlaySpec.videoPath) {
             setupPip(overlaySpec.videoPath)
         }
-        gl?.post { overlayComposer?.invalidateAssets() }
+        gl?.post {
+            overlayComposer?.let { composer ->
+                composer.setClockVisible(clockVisibleState)
+                if (clockRunningState) composer.startClock() else composer.pauseClock()
+                composer.invalidateAssets()
+            }
+        }
+    }
+
+    fun setClockVisible(visible: Boolean) {
+        clockVisibleState = visible
+        overlaySpec = buildOverlaySpecWithClock(overlayRawJson)
+        gl?.post { overlayComposer?.setClockVisible(visible) }
+    }
+
+    fun startClock() {
+        clockVisibleState = true
+        clockRunningState = true
+        overlaySpec = buildOverlaySpecWithClock(overlayRawJson)
+        gl?.post { overlayComposer?.startClock() }
+    }
+
+    fun pauseClock() {
+        clockRunningState = false
+        overlaySpec = buildOverlaySpecWithClock(overlayRawJson)
+        gl?.post { overlayComposer?.pauseClock() }
+    }
+
+    fun resetClock() {
+        clockRunningState = false
+        clockSecondsState = 0
+        overlaySpec = buildOverlaySpecWithClock(overlayRawJson)
+        gl?.post { overlayComposer?.resetClock() }
     }
 
     private fun releasePip() {
