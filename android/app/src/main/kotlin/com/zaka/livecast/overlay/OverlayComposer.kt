@@ -22,7 +22,7 @@ class OverlaySpec(json: String?) {
     var teamB = "AWAY"
     var scoreA = 0
     var scoreB = 0
-    var scoreX = 0.5f
+    var scoreX = 0.08f
     var scoreY = 0.10f
     var scoreScale = 1f
 
@@ -59,7 +59,7 @@ class OverlaySpec(json: String?) {
         teamB = o.optString("teamB", "AWAY")
         scoreA = o.optInt("scoreA", 0)
         scoreB = o.optInt("scoreB", 0)
-        scoreX = o.optDouble("scoreX", 0.5).toFloat()
+        scoreX = o.optDouble("scoreX", 0.08).toFloat()
         scoreY = o.optDouble("scoreY", 0.1).toFloat()
         scoreScale = o.optDouble("scoreScale", 1.0).toFloat()
         marqueeVisible = o.optBoolean("marqueeVisible", false)
@@ -118,12 +118,25 @@ class OverlayComposer(
     }
 
     private fun drawScore(spec: OverlaySpec) {
-        val s = spec.scoreScale
-        val panelW = width * 0.62f * s
-        val panelH = height * 0.085f * s
-        val cx = spec.scoreX * width
-        val cy = spec.scoreY * height
-        val rect = RectF(cx - panelW / 2, cy - panelH / 2, cx + panelW / 2, cy + panelH / 2)
+        val s = spec.scoreScale.coerceIn(0.4f, 3.5f)
+        val panelW = (width * 0.62f * s).coerceAtMost(width * 0.94f)
+        val panelH = (height * 0.085f * s).coerceAtMost(height * 0.35f)
+        val marginX = width * 0.02f
+        val marginY = height * 0.02f
+
+        val rawCx = spec.scoreX * width
+        val rawCy = spec.scoreY * height
+        val cx = if (panelW + marginX * 2f >= width) {
+            width / 2f
+        } else {
+            rawCx.coerceIn(panelW / 2f + marginX, width - panelW / 2f - marginX)
+        }
+        val cy = if (panelH + marginY * 2f >= height) {
+            height / 2f
+        } else {
+            rawCy.coerceIn(panelH / 2f + marginY, height - panelH / 2f - marginY)
+        }
+        val rect = RectF(cx - panelW / 2f, cy - panelH / 2f, cx + panelW / 2f, cy + panelH / 2f)
 
         boxPaint.color = Color.argb(210, 12, 16, 22)
         canvas.drawRoundRect(rect, panelH * 0.28f, panelH * 0.28f, boxPaint)
@@ -266,5 +279,15 @@ class OverlayComposer(
     fun invalidateAssets() {
         logoLoadedFrom = null
         imageLoadedFrom = null
+    }
+
+    fun release() {
+        logoLoadedFrom = null
+        imageLoadedFrom = null
+        runCatching { logoBitmap?.recycle() }
+        runCatching { imageBitmap?.recycle() }
+        runCatching { bitmap.recycle() }
+        logoBitmap = null
+        imageBitmap = null
     }
 }
