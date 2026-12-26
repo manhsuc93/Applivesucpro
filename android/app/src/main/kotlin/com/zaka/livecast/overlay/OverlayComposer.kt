@@ -13,6 +13,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 import kotlin.math.max
 
 /** Thông số overlay do UI Flutter gửi xuống (JSON). */
@@ -25,6 +26,10 @@ class OverlaySpec(json: String?) {
     var scoreX = 0.08f
     var scoreY = 0.08f
     var scoreScale = 1f
+
+    var clockVisible = false
+    var clockRunning = false
+    var clockSeconds = 0
 
     var marqueeVisible = false
     var marqueeText = ""
@@ -62,6 +67,11 @@ class OverlaySpec(json: String?) {
         scoreX = o.optDouble("scoreX", 0.08).toFloat()
         scoreY = o.optDouble("scoreY", 0.08).toFloat()
         scoreScale = o.optDouble("scoreScale", 1.0).toFloat()
+
+        clockVisible = o.optBoolean("clockVisible", false)
+        clockRunning = o.optBoolean("clockRunning", false)
+        clockSeconds = o.optInt("clockSeconds", 0).coerceAtLeast(0)
+
         marqueeVisible = o.optBoolean("marqueeVisible", false)
         marqueeText = o.optString("marqueeText", "")
         marqueeSpeed = o.optDouble("marqueeSpeed", 120.0).toFloat()
@@ -92,6 +102,7 @@ class OverlayComposer(
     private val canvas = Canvas(bitmap)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+    private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE }
     private val marqueePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val marqueeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 0, 0, 0) }
@@ -103,8 +114,45 @@ class OverlayComposer(
 
     private var marqueeOffset = 0f
 
+    // Đồng hồ bấm giờ đơn giản (tính bằng giây)
+    @Volatile var clockVisible = false
+    @Volatile var clockRunning = false
+    private var clockElapsedSec = 0.0
+    private var syncedFromSpec = false
+
+    fun setClockVisible(visible: Boolean) {
+        clockVisible = visible
+    }
+
+    fun startClock() {
+        clockVisible = true
+        clockRunning = true
+    }
+
+    fun pauseClock() {
+        clockRunning = false
+    }
+
+    fun resetClock() {
+        clockRunning = false
+        clockElapsedSec = 0.0
+    }
+
+    fun clockSeconds(): Int = clockElapsedSec.toInt()
+
     fun render(spec: OverlaySpec, dtSeconds: Float) {
         canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+
+        val dt = dtSeconds.coerceAtLeast(0f)
+        if (!syncedFromSpec) {
+            clockVisible = spec.clockVisible
+            clockRunning = spec.clockRunning
+            clockElapsedSec = spec.clockSeconds.toDouble()
+            syncedFromSpec = true
+        }
+        if (clockRunning) {
+            clockElapsedSec += dt
+        }
 
         if (spec.logoVisible) {
             val bmp = loadBitmap(spec.logoPath, isLogo = true)
@@ -114,7 +162,7 @@ class OverlayComposer(
             val bmp = loadBitmap(spec.imagePath, isLogo = false)
             if (bmp != null) drawAt(bmp, spec.imageX, spec.imageY, spec.imageScale, maxFrac = 0.6f)
         }
-        if (spec.marqueeVisible) drawMarquee(spec, dtSeconds)
+        if (spec.marqueeVisible) drawMarquee(spec, dt)
         if (spec.scoreVisible) drawScore(spec)
     }
 
@@ -122,11 +170,14 @@ class OverlayComposer(
         val s = spec.scoreScale.coerceIn(0.4f, 3.5f)
         val panelW = (width * 0.62f * s).coerceAtMost(width * 0.94f)
         val panelH = (height * 0.085f * s).coerceAtMost(height * 0.35f)
+        val clockH = if (clockVisible) panelH * 0.34f else 0f
+        val clockGap = if (clockVisible) panelH * 0.06f else 0f
+        val totalH = panelH + clockH + clockGap
+
         val marginX = width * 0.02f
         val marginY = height * 0.02f
 
         val rawCx = spec.scoreX * width
-        // Ưu tiên đưa bảng tỉ số lên nửa trên nếu giá trị cũ bị lưu ở vùng đáy
         val effectiveScoreY = if (spec.scoreY > 0.72f) 0.08f else spec.scoreY
         val rawCy = effectiveScoreY * height
 
@@ -136,9 +187,9 @@ class OverlayComposer(
             rawCx.coerceIn(panelW / 2f + marginX, width - panelW / 2f - marginX)
         }
 
-        val minCy = panelH / 2f + marginY
-        val maxCy = max(minCy, height - panelH / 2f - marginY)
-        var cy = if (panelH + marginY * 2f >= height) {
+        val minCy = totalH / 2f + marginY
+        val maxCy = max(minCy, height - totalH / 2f - marginY)
+        var cy = if (totalH + marginY * 2f >= height) {
             minCy
         } else {
             rawCy.coerceIn(minCy, maxCy)
@@ -150,21 +201,28 @@ class OverlayComposer(
             val marqueeBandH = marqueeTextSize * 1.9f
             val marqueeTop = (spec.marqueeY * height - marqueeBandH / 2f)
                 .coerceIn(0f, max(0f, height - marqueeBandH))
-            val marqueeBottom = marqueeTop + marqueeBandH
-
-            val scoreTop = cy - panelH / 2f
-            val scoreBottom = cy + panelH / 2f
-            if (scoreBottom > marqueeTop && scoreTop < marqueeBottom) {
-                val aboveCy = marqueeTop - marginY - panelH / 2f
-                cy = if (aboveCy >= minCy) {
-                    aboveCy
-                } else {
-                    minCy
-                }
+            val scoreBottom = cy + totalH / 2f
+            if (scoreBottom > marqueeTop) {
+                val aboveCy = marqueeTop - marginY - totalH / 2f
+                cy = if (aboveCy >= minCy) aboveCy else minCy
             }
         }
 
-        val rect = RectF(cx - panelW / 2f, cy - panelH / 2f, cx + panelW / 2f, cy + panelH / 2f)
+        val topAll = cy - totalH / 2f
+        val rect = RectF(cx - panelW / 2f, topAll + clockH + clockGap, cx + panelW / 2f, topAll + totalH)
+
+        if (clockVisible) {
+            val sec = clockElapsedSec.toInt()
+            val timeStr = String.format(Locale.US, "%02d:%02d", sec / 60, sec % 60)
+            clockPaint.textSize = clockH * 0.72f
+            val pillW = (clockPaint.measureText(timeStr) + clockH * 0.9f).coerceAtMost(panelW * 0.45f)
+            val pillRect = RectF(rect.centerX() - pillW / 2f, topAll, rect.centerX() + pillW / 2f, topAll + clockH)
+            boxPaint.color = if (clockRunning) Color.argb(235, 185, 28, 28) else Color.argb(220, 31, 41, 55)
+            canvas.drawRoundRect(pillRect, clockH * 0.45f, clockH * 0.45f, boxPaint)
+            clockPaint.color = Color.WHITE
+            clockPaint.textAlign = Paint.Align.CENTER
+            canvas.drawText(timeStr, pillRect.centerX(), pillRect.centerY() + clockPaint.textSize * 0.35f, clockPaint)
+        }
 
         boxPaint.color = Color.argb(210, 12, 16, 22)
         canvas.drawRoundRect(rect, panelH * 0.28f, panelH * 0.28f, boxPaint)
@@ -209,7 +267,7 @@ class OverlayComposer(
         marqueeBgPaint.color = Color.argb(150, 0, 0, 0)
         canvas.drawRect(0f, top, width.toFloat(), top + bandH, marqueeBgPaint)
 
-        marqueeOffset -= spec.marqueeSpeed * dtSeconds.coerceAtLeast(0f)
+        marqueeOffset -= spec.marqueeSpeed * dtSeconds
         if (marqueeOffset < -textWidth) marqueeOffset = width.toFloat()
         val baseY = top + bandH / 2 + textSize * 0.35f
         canvas.drawText(text, marqueeOffset, baseY, marqueePaint)
