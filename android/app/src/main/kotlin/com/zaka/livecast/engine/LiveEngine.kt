@@ -281,10 +281,10 @@ class LiveEngine(
     }
 
     private fun syncClockToComposer(composer: OverlayComposer) {
-        composer.setClockVisible(clockVisibleState)
+        composer.updateClockVisible(clockVisibleState)
         if (clockSecondsState == 0 && !clockRunningState) {
             composer.resetClock()
-            composer.setClockVisible(clockVisibleState)
+            composer.updateClockVisible(clockVisibleState)
         }
     }
 
@@ -305,7 +305,7 @@ class LiveEngine(
             overlayComposer?.release()
             composer = OverlayComposer(ow, oh, context)
             overlaySpec = buildOverlaySpecWithClock(overlayRawJson)
-            composer.setClockVisible(clockVisibleState)
+            composer.updateClockVisible(clockVisibleState)
             overlayComposer = composer
             compositor?.setOverlay(composer.bitmap)
         }
@@ -327,7 +327,7 @@ class LiveEngine(
         }
         gl?.post {
             overlayComposer?.let { composer ->
-                composer.setClockVisible(clockVisibleState)
+                composer.updateClockVisible(clockVisibleState)
                 if (clockRunningState) composer.startClock() else composer.pauseClock()
                 composer.invalidateAssets()
             }
@@ -337,7 +337,7 @@ class LiveEngine(
     fun setClockVisible(visible: Boolean) {
         clockVisibleState = visible
         overlaySpec = buildOverlaySpecWithClock(overlayRawJson)
-        gl?.post { overlayComposer?.setClockVisible(visible) }
+        gl?.post { overlayComposer?.updateClockVisible(visible) }
     }
 
     fun startClock() {
