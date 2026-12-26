@@ -344,6 +344,7 @@ class LiveEngine(
             preferFront = false,
             targetWidth = tw,
             targetHeight = th,
+            targetFps = config.fps,
         ) ?: false
         if (ok) {
             val cam = camera
@@ -353,6 +354,11 @@ class LiveEngine(
             pushStats()
         }
         return ok
+    }
+
+    fun setZoom(zoom: Float): Boolean {
+        if (currentSource != "cam") return false
+        return camera?.setZoom(zoom.coerceIn(1.0f, 5.0f)) ?: false
     }
 
     fun setIngestViewEnabled(enabled: Boolean, port: Int = ingestPort): Boolean {
