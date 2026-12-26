@@ -34,18 +34,58 @@ class Mp4Recorder(private val path: String) {
     private var videoTrack = -1
     private var audioTrack = -1
     private var started = false
+    private var released = false
     private var videoFormat: MediaFormat? = null
     private var audioFormat: MediaFormat? = null
+
+    private var baseEpochUs = -1L
+    private var lastVideoPtsUs = -1L
+    private var lastAudioPtsUs = -1L
 
     private var videoBuf: ByteBuffer? = null
     private var audioBuf: ByteBuffer? = null
     private val info = MediaCodec.BufferInfo()
 
-    fun setVideoFormat(f: MediaFormat) { videoFormat = f; tryStart() }
-    fun setAudioFormat(f: MediaFormat) { audioFormat = f; tryStart() }
+    @Synchronized
+    fun setVideoFormat(f: MediaFormat) {
+        if (released) return
+        videoFormat = f.cloneFormat()
+        tryStart()
+    }
+
+    @Synchronized
+    fun setAudioFormat(f: MediaFormat) {
+        if (released) return
+        audioFormat = f.cloneFormat()
+        tryStart()
+    }
+
+    private fun MediaFormat.cloneFormat(): MediaFormat {
+        val copy = MediaFormat()
+        val mime = if (containsKey(MediaFormat.KEY_MIME)) getString(MediaFormat.KEY_MIME) else null
+        if (mime != null) copy.setString(MediaFormat.KEY_MIME, mime)
+        if (containsKey(MediaFormat.KEY_WIDTH)) copy.setInteger(MediaFormat.KEY_WIDTH, getInteger(MediaFormat.KEY_WIDTH))
+        if (containsKey(MediaFormat.KEY_HEIGHT)) copy.setInteger(MediaFormat.KEY_HEIGHT, getInteger(MediaFormat.KEY_HEIGHT))
+        if (containsKey(MediaFormat.KEY_SAMPLE_RATE)) copy.setInteger(MediaFormat.KEY_SAMPLE_RATE, getInteger(MediaFormat.KEY_SAMPLE_RATE))
+        if (containsKey(MediaFormat.KEY_CHANNEL_COUNT)) copy.setInteger(MediaFormat.KEY_CHANNEL_COUNT, getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+        if (containsKey(MediaFormat.KEY_AAC_PROFILE)) copy.setInteger(MediaFormat.KEY_AAC_PROFILE, getInteger(MediaFormat.KEY_AAC_PROFILE))
+        if (containsKey("csd-0")) {
+            val src = getByteBuffer("csd-0")!!
+            val dst = ByteBuffer.allocate(src.remaining()).put(src.duplicate())
+            dst.flip()
+            copy.setByteBuffer("csd-0", dst)
+        }
+        if (containsKey("csd-1")) {
+            val src = getByteBuffer("csd-1")!!
+            val dst = ByteBuffer.allocate(src.remaining()).put(src.duplicate())
+            dst.flip()
+            copy.setByteBuffer("csd-1", dst)
+        }
+        return copy
+    }
 
     private fun tryStart() {
-        if (started) return
+        if (started || released) return
         val v = videoFormat ?: return
         val a = audioFormat ?: return
         try {
@@ -55,14 +95,31 @@ class Mp4Recorder(private val path: String) {
             m.start()
             muxer = m
             started = true
-        } catch (_: Exception) {}
+            baseEpochUs = System.nanoTime() / 1000L
+            lastVideoPtsUs = -1L
+            lastAudioPtsUs = -1L
+        } catch (_: Exception) {
+            runCatching { muxer?.release() }
+            muxer = null
+            started = false
+        }
+    }
+
+    private fun monotonicPtsUs(rawPtsUs: Long, lastPtsUs: Long): Long {
+        val nowRel = ((System.nanoTime() / 1000L) - baseEpochUs).coerceAtLeast(0L)
+        val candidate = if (rawPtsUs >= 0L) rawPtsUs else nowRel
+        // Nếu chênh lệch quá lớn so với đồng hồ hệ thống (> 5s), bám theo nowRel để tránh lệch track.
+        val chosen = if (kotlin.math.abs(candidate - nowRel) > 5_000_000L) nowRel else candidate
+        return maxOf(chosen, lastPtsUs + 1L)
     }
 
     @Synchronized
     fun writeVideo(data: ByteArray, keyframe: Boolean, ptsUs: Long) {
-        if (!started || videoTrack < 0) return
+        if (!started || released || videoTrack < 0 || data.isEmpty()) return
         val m = muxer ?: return
         try {
+            val safePts = monotonicPtsUs(ptsUs, lastVideoPtsUs)
+            lastVideoPtsUs = safePts
             var buf = videoBuf
             if (buf == null || buf.capacity() < data.size) {
                 buf = ByteBuffer.allocateDirect(maxOf(data.size, 256 * 1024))
@@ -71,16 +128,18 @@ class Mp4Recorder(private val path: String) {
             buf.clear()
             buf.put(data)
             buf.flip()
-            info.set(0, data.size, ptsUs, if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            info.set(0, data.size, safePts, if (keyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             m.writeSampleData(videoTrack, buf, info)
         } catch (_: Exception) {}
     }
 
     @Synchronized
     fun writeAudio(data: ByteArray, ptsUs: Long) {
-        if (!started || audioTrack < 0) return
+        if (!started || released || audioTrack < 0 || data.isEmpty()) return
         val m = muxer ?: return
         try {
+            val safePts = monotonicPtsUs(ptsUs, lastAudioPtsUs)
+            lastAudioPtsUs = safePts
             var buf = audioBuf
             if (buf == null || buf.capacity() < data.size) {
                 buf = ByteBuffer.allocateDirect(maxOf(data.size, 16 * 1024))
@@ -89,21 +148,29 @@ class Mp4Recorder(private val path: String) {
             buf.clear()
             buf.put(data)
             buf.flip()
-            info.set(0, data.size, ptsUs, 0)
+            info.set(0, data.size, safePts, 0)
             m.writeSampleData(audioTrack, buf, info)
         } catch (_: Exception) {}
     }
 
     @Synchronized
     fun stop() {
+        if (released) return
+        released = true
+        val wasStarted = started
         started = false
-        runCatching { muxer?.stop() }
-        runCatching { muxer?.release() }
+        val m = muxer
         muxer = null
         videoTrack = -1
         audioTrack = -1
+        videoFormat = null
+        audioFormat = null
         videoBuf = null
         audioBuf = null
+        if (m != null) {
+            if (wasStarted) runCatching { m.stop() }
+            runCatching { m.release() }
+        }
     }
 }
 
@@ -535,13 +602,15 @@ class LiveEngine(
                 val enc = H264Encoder(
                     w, h, config.fps, config.videoBitrate,
                     onConfig = { sps, pps -> publisher?.sendVideoConfig(sps, pps) },
-                    onFrame = { data, key, pts ->
+                    onFrame = { data, key, _ ->
                         bytesOut += data.size
-                        publisher?.sendVideo(data, key, pts)
-                        if (recording) recorder?.writeVideo(data, key, pts)
+                        publisher?.sendVideo(data, key, 0L)
                     },
                     onLog = { onLog(it) },
                     onFormat = { f -> if (recording) recorder?.setVideoFormat(f) },
+                    onAnnexBFrame = { data, key, pts ->
+                        if (recording) recorder?.writeVideo(data, key, pts)
+                    },
                 )
                 if (enc.start()) {
                     videoEncoder = enc
@@ -571,11 +640,11 @@ class LiveEngine(
                     mw, mh, config.fps, config.videoBitrate, config.audioBitrate
                 )
                 if (config.recordLocal) startRecording()
+                startAudio()
                 videoEncoder?.sendCachedConfig()
                 audioEncoder?.sendCachedConfig()
                 streaming = true
                 streamStartMs = System.currentTimeMillis()
-                startAudio()
                 videoEncoder?.requestKeyframe()
                 pushStats()
                 startStatsTimer()
@@ -666,8 +735,9 @@ class LiveEngine(
 
     fun stopRecording() {
         recording = false
-        runCatching { recorder?.stop() }
+        val r = recorder
         recorder = null
+        runCatching { r?.stop() }
         if (!streaming && !serverRunning) stopStatsTimer()
     }
 
