@@ -62,7 +62,11 @@ class Camera2Source(
         emptyList()
     }
 
-    private fun pickCamera(preferExternal: Boolean, preferFront: Boolean): String? {
+    private fun pickCamera(
+        preferExternal: Boolean,
+        preferFront: Boolean,
+        allowFallback: Boolean = true,
+    ): String? {
         val ids = availableCameras()
         if (ids.isEmpty()) return null
         var external: String? = null
@@ -75,8 +79,10 @@ class Camera2Source(
             if (facing == CameraCharacteristics.LENS_FACING_BACK) back = id
             if (facing == CameraCharacteristics.LENS_FACING_FRONT) front = id
         }
+        if (preferExternal) {
+            return external ?: if (allowFallback) (back ?: front ?: ids.first()) else null
+        }
         return when {
-            preferExternal && external != null -> external
             preferFront -> front ?: back ?: ids.first()
             else -> back ?: front ?: external ?: ids.first()
         }
@@ -117,7 +123,9 @@ class Camera2Source(
         builder: CaptureRequest.Builder,
         ch: CameraCharacteristics,
         zoom: Float,
+        external: Boolean,
     ) {
+        if (external) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val range = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
             val clamped = if (range != null) zoom.coerceIn(range.lower, range.upper) else zoom.coerceAtLeast(1.0f)
@@ -138,6 +146,7 @@ class Camera2Source(
     }
 
     fun setZoom(zoom: Float): Boolean {
+        if (isExternal) return false
         val target = zoom.coerceIn(1.0f, 5.0f)
         currentZoomRatio = target
         val cam = device ?: return false
@@ -153,7 +162,7 @@ class Camera2Source(
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 currentFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
-                applyZoomToRequest(this, ch, target)
+                applyZoomToRequest(this, ch, target, external = false)
             }.build()
             sess.setRepeatingRequest(req, null, h)
             true
@@ -175,18 +184,23 @@ class Camera2Source(
             onLog("chưa có quyền camera")
             return false
         }
-        stop()
-        val myGen = generation.incrementAndGet()
-        val id = pickCamera(preferExternal, preferFront)
+        val id = pickCamera(
+            preferExternal = preferExternal,
+            preferFront = preferFront,
+            allowFallback = !preferExternal,
+        )
         if (id == null) {
-            onLog("không tìm thấy camera nào")
+            onLog(if (preferExternal) "không tìm thấy thiết bị HDMI/UVC" else "không tìm thấy camera nào")
             return false
         }
+        stop()
+        val myGen = generation.incrementAndGet()
         return try {
             val ch = manager.getCameraCharacteristics(id)
             currentCharacteristics = ch
             val facing = ch.get(CameraCharacteristics.LENS_FACING)
-            isExternal = facing == CameraCharacteristics.LENS_FACING_EXTERNAL
+            val external = facing == CameraCharacteristics.LENS_FACING_EXTERNAL
+            isExternal = external
             isFrontFacing = facing == CameraCharacteristics.LENS_FACING_FRONT
             val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) as? StreamConfigurationMap
             val sizes = map?.getOutputSizes(SurfaceTexture::class.java)
@@ -214,9 +228,9 @@ class Camera2Source(
             val h = Handler(ht.looper)
             handler = h
             currentCameraId = id
-            val fpsRange = pickFpsRange(ch, targetFps)
+            val fpsRange = if (external) null else pickFpsRange(ch, targetFps)
             currentFpsRange = fpsRange
-            val initialZoom = currentZoomRatio
+            val initialZoom = if (external) 1.0f else currentZoomRatio
 
             val stateCallback = object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -229,12 +243,14 @@ class Camera2Source(
                         val req = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
                             addTarget(s)
                             set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                            if (!external) {
+                                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                            }
                             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                             if (fpsRange != null) {
                                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
                             }
-                            applyZoomToRequest(this, ch, initialZoom)
+                            applyZoomToRequest(this, ch, initialZoom, external = external)
                         }.build()
                         camera.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(sess: CameraCaptureSession) {
@@ -245,7 +261,7 @@ class Camera2Source(
                                 session = sess
                                 try {
                                     sess.setRepeatingRequest(req, null, h)
-                                    onLog(if (isExternal) "đã mở nguồn HDMI/UVC ($id)" else "đã mở camera $id")
+                                    onLog(if (external) "đã mở nguồn HDMI/UVC ($id)" else "đã mở camera $id")
                                 } catch (e: Exception) {
                                     onLog("không chạy được preview: ${e.message ?: ""}")
                                 }
@@ -345,6 +361,7 @@ class Camera2Source(
         currentFpsRange = null
         currentZoomRatio = 1.0f
         currentCameraId = null
+        isExternal = false
         isFrontFacing = false
 
         runCatching { oldSession?.stopRepeating() }
