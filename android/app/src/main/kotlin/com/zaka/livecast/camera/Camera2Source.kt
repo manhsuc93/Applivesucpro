@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -33,6 +34,11 @@ class Camera2Source(
     private var handler: Handler? = null
     private var surface: Surface? = null
     private var lastTexture: SurfaceTexture? = null
+    private var currentCharacteristics: CameraCharacteristics? = null
+    private var currentFpsRange: Range<Int>? = null
+
+    @Volatile
+    private var currentZoomRatio: Float = 1.0f
 
     var currentCameraId: String? = null
         private set
@@ -107,6 +113,56 @@ class Camera2Source(
             }
     }
 
+    private fun applyZoomToRequest(
+        builder: CaptureRequest.Builder,
+        ch: CameraCharacteristics,
+        zoom: Float,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val range = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+            val clamped = if (range != null) zoom.coerceIn(range.lower, range.upper) else zoom.coerceAtLeast(1.0f)
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
+        } else {
+            val activeRect = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
+            val maxZoom = ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1.0f
+            val ratio = zoom.coerceIn(1.0f, maxOf(1.0f, maxZoom))
+            val cropW = (activeRect.width() / ratio).toInt().coerceAtLeast(1)
+            val cropH = (activeRect.height() / ratio).toInt().coerceAtLeast(1)
+            val left = (activeRect.width() - cropW) / 2
+            val top = (activeRect.height() - cropH) / 2
+            builder.set(
+                CaptureRequest.SCALER_CROP_REGION,
+                Rect(left, top, left + cropW, top + cropH),
+            )
+        }
+    }
+
+    fun setZoom(zoom: Float): Boolean {
+        val target = zoom.coerceIn(1.0f, 5.0f)
+        currentZoomRatio = target
+        val cam = device ?: return false
+        val sess = session ?: return false
+        val s = surface ?: return false
+        val h = handler ?: return false
+        val ch = currentCharacteristics ?: return false
+        if (!s.isValid) return false
+        return try {
+            val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                addTarget(s)
+                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                currentFpsRange?.let { set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+                applyZoomToRequest(this, ch, target)
+            }.build()
+            sess.setRepeatingRequest(req, null, h)
+            true
+        } catch (e: Exception) {
+            onLog("zoom lỗi: ${e.message ?: ""}")
+            false
+        }
+    }
+
     fun start(
         texture: SurfaceTexture,
         preferExternal: Boolean,
@@ -128,6 +184,7 @@ class Camera2Source(
         }
         return try {
             val ch = manager.getCameraCharacteristics(id)
+            currentCharacteristics = ch
             val facing = ch.get(CameraCharacteristics.LENS_FACING)
             isExternal = facing == CameraCharacteristics.LENS_FACING_EXTERNAL
             isFrontFacing = facing == CameraCharacteristics.LENS_FACING_FRONT
@@ -158,6 +215,8 @@ class Camera2Source(
             handler = h
             currentCameraId = id
             val fpsRange = pickFpsRange(ch, targetFps)
+            currentFpsRange = fpsRange
+            val initialZoom = currentZoomRatio
 
             val stateCallback = object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -175,10 +234,7 @@ class Camera2Source(
                             if (fpsRange != null) {
                                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
                             }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val minZoom = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.lower ?: 1.0f
-                                set(CaptureRequest.CONTROL_ZOOM_RATIO, maxOf(1.0f, minZoom))
-                            }
+                            applyZoomToRequest(this, ch, initialZoom)
                         }.build()
                         camera.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(sess: CameraCaptureSession) {
@@ -233,6 +289,7 @@ class Camera2Source(
         val front = ch?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
         val ext = ch?.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_EXTERNAL
         val tex = lastTexture ?: return false
+        currentZoomRatio = 1.0f
         return start(tex, preferExternal = ext, preferFront = front, targetWidth = targetWidth, targetHeight = targetHeight)
     }
 
@@ -284,6 +341,9 @@ class Camera2Source(
         surface = null
         thread = null
         handler = null
+        currentCharacteristics = null
+        currentFpsRange = null
+        currentZoomRatio = 1.0f
         currentCameraId = null
         isFrontFacing = false
 
