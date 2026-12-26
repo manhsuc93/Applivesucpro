@@ -108,7 +108,6 @@ class Mp4Recorder(private val path: String) {
     private fun monotonicPtsUs(rawPtsUs: Long, lastPtsUs: Long): Long {
         val nowRel = ((System.nanoTime() / 1000L) - baseEpochUs).coerceAtLeast(0L)
         val candidate = if (rawPtsUs >= 0L) rawPtsUs else nowRel
-        // Nếu chênh lệch quá lớn so với đồng hồ hệ thống (> 5s), bám theo nowRel để tránh lệch track.
         val chosen = if (kotlin.math.abs(candidate - nowRel) > 5_000_000L) nowRel else candidate
         return maxOf(chosen, lastPtsUs + 1L)
     }
@@ -602,9 +601,9 @@ class LiveEngine(
                 val enc = H264Encoder(
                     w, h, config.fps, config.videoBitrate,
                     onConfig = { sps, pps -> publisher?.sendVideoConfig(sps, pps) },
-                    onFrame = { data, key, _ ->
+                    onFrame = { data, key, pts ->
                         bytesOut += data.size
-                        publisher?.sendVideo(data, key, 0L)
+                        publisher?.sendVideo(data, key, pts)
                     },
                     onLog = { onLog(it) },
                     onFormat = { f -> if (recording) recorder?.setVideoFormat(f) },
@@ -631,7 +630,15 @@ class LiveEngine(
             return false
         }
 
-        publisher = RtmpPublisher(config.url) { onLog(it) }
+        publisher = RtmpPublisher(
+            config.url,
+            onLog = { onLog(it) },
+            onDisconnected = {
+                if (recording) stopRecording()
+                streaming = false
+                pushStats()
+            },
+        )
         Thread {
             val connected = publisher?.connect() ?: false
             if (connected) {
