@@ -87,6 +87,14 @@ class LiveCastPlugin(
                 }
                 result.success(ok)
             }
+            "setZoom" -> {
+                val zoom = ((call.arguments as? Map<*, *>)?.get("zoom") as? Number)?.toFloat() ?: 1.0f
+                val ok = runCatching { engine.setZoom(zoom) }.getOrElse {
+                    android.util.Log.e("LiveCast", "setZoom error", it)
+                    false
+                }
+                result.success(ok)
+            }
             "setIngestView" -> {
                 val args = call.arguments as? Map<*, *>
                 val enabled = args?.get("enabled") as? Boolean ?: false
@@ -121,6 +129,18 @@ class LiveCastPlugin(
                         android.util.Log.e("LiveCast", "applyOverlay error", it)
                     }
                 }
+                result.success(null)
+            }
+            "startClock" -> {
+                runCatching { engine.startClock() }
+                result.success(null)
+            }
+            "pauseClock" -> {
+                runCatching { engine.pauseClock() }
+                result.success(null)
+            }
+            "resetClock" -> {
+                runCatching { engine.resetClock() }
                 result.success(null)
             }
             "startStream" -> {
