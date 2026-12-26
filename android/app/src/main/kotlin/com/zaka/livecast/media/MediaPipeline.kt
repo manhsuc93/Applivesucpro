@@ -28,6 +28,7 @@ class H264Encoder(
     private val onFrame: (data: ByteArray, keyframe: Boolean, ptsUs: Long) -> Unit,
     private val onLog: (String) -> Unit = {},
     private val onFormat: (MediaFormat) -> Unit = {},
+    private val onAnnexBFrame: (data: ByteArray, keyframe: Boolean, ptsUs: Long) -> Unit = { _, _, _ -> },
 ) {
     private var codec: MediaCodec? = null
     private var thread: Thread? = null
@@ -119,6 +120,7 @@ class H264Encoder(
                                 val relPts = (info.presentationTimeUs - basePtsUs).coerceAtLeast(lastPtsUs)
                                 lastPtsUs = relPts
                                 val key = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+                                onAnnexBFrame(data, key, relPts)
                                 onFrame(Flv.annexBToAvcc(data, key), key, relPts)
                             }
                         }
@@ -157,7 +159,7 @@ class H264Encoder(
     fun stop() {
         running = false
         try { codec?.signalEndOfInputStream() } catch (_: Exception) {}
-        try { thread?.join(600) } catch (_: Exception) {}
+        try { thread?.join(800) } catch (_: Exception) {}
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         try { inputSurface?.release() } catch (_: Exception) {}
@@ -243,6 +245,7 @@ class AacEncoder(
         val info = MediaCodec.BufferInfo()
         var pts: Long = 0
         var basePtsUs = -1L
+        var lastPtsUs = 0L
         val bytesPerUs = sampleRate.toLong() * 2L / 1_000_000.0
         while (running) {
             try {
@@ -282,7 +285,8 @@ class AacEncoder(
                             onConfig(data)
                         } else {
                             if (basePtsUs < 0L) basePtsUs = info.presentationTimeUs.coerceAtLeast(0L)
-                            val relPts = (info.presentationTimeUs - basePtsUs).coerceAtLeast(0L)
+                            val relPts = (info.presentationTimeUs - basePtsUs).coerceAtLeast(lastPtsUs)
+                            lastPtsUs = relPts
                             onFrame(data, relPts)
                         }
                     }
@@ -301,7 +305,7 @@ class AacEncoder(
         try { record?.stop() } catch (_: Exception) {}
         try { record?.release() } catch (_: Exception) {}
         record = null
-        try { thread?.join(400) } catch (_: Exception) {}
+        try { thread?.join(600) } catch (_: Exception) {}
         thread = null
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
