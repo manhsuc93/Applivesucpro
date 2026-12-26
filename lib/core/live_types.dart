@@ -32,6 +32,10 @@ class OverlayState {
   double scoreY;
   double scoreScale;
 
+  bool clockVisible;
+  bool clockRunning;
+  int clockSeconds;
+
   bool marqueeVisible;
   String marqueeText;
   double marqueeSpeed;
@@ -65,6 +69,9 @@ class OverlayState {
     this.scoreX = 0.08,
     this.scoreY = 0.10,
     this.scoreScale = 1.0,
+    this.clockVisible = false,
+    this.clockRunning = false,
+    this.clockSeconds = 0,
     this.marqueeVisible = false,
     this.marqueeText = 'LIVE _SUCPRO',
     this.marqueeSpeed = 120,
@@ -96,6 +103,9 @@ class OverlayState {
         'scoreX': scoreX,
         'scoreY': scoreY,
         'scoreScale': scoreScale,
+        'clockVisible': clockVisible,
+        'clockRunning': clockRunning,
+        'clockSeconds': clockSeconds,
         'marqueeVisible': marqueeVisible,
         'marqueeText': marqueeText,
         'marqueeSpeed': marqueeSpeed,
@@ -129,6 +139,9 @@ class OverlayState {
         scoreX: (j['scoreX'] as num?)?.toDouble() ?? 0.08,
         scoreY: (j['scoreY'] as num?)?.toDouble() ?? 0.10,
         scoreScale: (j['scoreScale'] as num?)?.toDouble() ?? 1.0,
+        clockVisible: j['clockVisible'] as bool? ?? false,
+        clockRunning: j['clockRunning'] as bool? ?? false,
+        clockSeconds: ((j['clockSeconds'] as num?)?.toInt() ?? 0).clamp(0, 1 << 30),
         marqueeVisible: j['marqueeVisible'] as bool? ?? false,
         marqueeText: j['marqueeText'] as String? ?? '',
         marqueeSpeed: (j['marqueeSpeed'] as num?)?.toDouble() ?? 120,
