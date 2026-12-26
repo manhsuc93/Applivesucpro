@@ -23,7 +23,7 @@ class OverlaySpec(json: String?) {
     var scoreA = 0
     var scoreB = 0
     var scoreX = 0.08f
-    var scoreY = 0.10f
+    var scoreY = 0.08f
     var scoreScale = 1f
 
     var marqueeVisible = false
@@ -60,7 +60,7 @@ class OverlaySpec(json: String?) {
         scoreA = o.optInt("scoreA", 0)
         scoreB = o.optInt("scoreB", 0)
         scoreX = o.optDouble("scoreX", 0.08).toFloat()
-        scoreY = o.optDouble("scoreY", 0.1).toFloat()
+        scoreY = o.optDouble("scoreY", 0.08).toFloat()
         scoreScale = o.optDouble("scoreScale", 1.0).toFloat()
         marqueeVisible = o.optBoolean("marqueeVisible", false)
         marqueeText = o.optString("marqueeText", "")
@@ -92,6 +92,7 @@ class OverlayComposer(
     private val canvas = Canvas(bitmap)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val scorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
+    private val marqueePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val marqueeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(150, 0, 0, 0) }
 
@@ -113,8 +114,8 @@ class OverlayComposer(
             val bmp = loadBitmap(spec.imagePath, isLogo = false)
             if (bmp != null) drawAt(bmp, spec.imageX, spec.imageY, spec.imageScale, maxFrac = 0.6f)
         }
-        if (spec.scoreVisible) drawScore(spec)
         if (spec.marqueeVisible) drawMarquee(spec, dtSeconds)
+        if (spec.scoreVisible) drawScore(spec)
     }
 
     private fun drawScore(spec: OverlaySpec) {
@@ -125,17 +126,44 @@ class OverlayComposer(
         val marginY = height * 0.02f
 
         val rawCx = spec.scoreX * width
-        val rawCy = spec.scoreY * height
+        // Ưu tiên đưa bảng tỉ số lên nửa trên nếu giá trị cũ bị lưu ở vùng đáy
+        val effectiveScoreY = if (spec.scoreY > 0.72f) 0.08f else spec.scoreY
+        val rawCy = effectiveScoreY * height
+
         val cx = if (panelW + marginX * 2f >= width) {
             width / 2f
         } else {
             rawCx.coerceIn(panelW / 2f + marginX, width - panelW / 2f - marginX)
         }
-        val cy = if (panelH + marginY * 2f >= height) {
-            height / 2f
+
+        val minCy = panelH / 2f + marginY
+        val maxCy = max(minCy, height - panelH / 2f - marginY)
+        var cy = if (panelH + marginY * 2f >= height) {
+            minCy
         } else {
-            rawCy.coerceIn(panelH / 2f + marginY, height - panelH / 2f - marginY)
+            rawCy.coerceIn(minCy, maxCy)
         }
+
+        if (spec.marqueeVisible && spec.marqueeText.isNotEmpty()) {
+            val marqueeScaleSafe = spec.marqueeScale.coerceIn(0.5f, 2.5f)
+            val marqueeTextSize = height * 0.045f * marqueeScaleSafe
+            val marqueeBandH = marqueeTextSize * 1.9f
+            val marqueeTop = (spec.marqueeY * height - marqueeBandH / 2f)
+                .coerceIn(0f, max(0f, height - marqueeBandH))
+            val marqueeBottom = marqueeTop + marqueeBandH
+
+            val scoreTop = cy - panelH / 2f
+            val scoreBottom = cy + panelH / 2f
+            if (scoreBottom > marqueeTop && scoreTop < marqueeBottom) {
+                val aboveCy = marqueeTop - marginY - panelH / 2f
+                cy = if (aboveCy >= minCy) {
+                    aboveCy
+                } else {
+                    minCy
+                }
+            }
+        }
+
         val rect = RectF(cx - panelW / 2f, cy - panelH / 2f, cx + panelW / 2f, cy + panelH / 2f)
 
         boxPaint.color = Color.argb(210, 12, 16, 22)
@@ -168,24 +196,25 @@ class OverlayComposer(
     private fun drawMarquee(spec: OverlaySpec, dtSeconds: Float) {
         val text = spec.marqueeText
         if (text.isEmpty()) return
-        val textSize = height * 0.045f * spec.marqueeScale
-        scorePaint.textSize = textSize
-        scorePaint.textAlign = Paint.Align.LEFT
-        scorePaint.color = Color.WHITE
+        val scaleSafe = spec.marqueeScale.coerceIn(0.5f, 2.5f)
+        val textSize = height * 0.045f * scaleSafe
+        marqueePaint.textSize = textSize
+        marqueePaint.textAlign = Paint.Align.LEFT
+        marqueePaint.color = Color.WHITE
 
-        val textWidth = scorePaint.measureText(text)
+        val textWidth = marqueePaint.measureText(text)
         val bandH = textSize * 1.9f
         val y = spec.marqueeY * height
-        val top = (y - bandH / 2).coerceIn(0f, height - bandH)
+        val top = (y - bandH / 2).coerceIn(0f, max(0f, height - bandH))
         marqueeBgPaint.color = Color.argb(150, 0, 0, 0)
         canvas.drawRect(0f, top, width.toFloat(), top + bandH, marqueeBgPaint)
 
-        marqueeOffset -= spec.marqueeSpeed * dtSeconds
+        marqueeOffset -= spec.marqueeSpeed * dtSeconds.coerceAtLeast(0f)
         if (marqueeOffset < -textWidth) marqueeOffset = width.toFloat()
         val baseY = top + bandH / 2 + textSize * 0.35f
-        canvas.drawText(text, marqueeOffset, baseY, scorePaint)
+        canvas.drawText(text, marqueeOffset, baseY, marqueePaint)
         if (marqueeOffset + textWidth < width) {
-            canvas.drawText(text, marqueeOffset + textWidth + width * 0.08f, baseY, scorePaint)
+            canvas.drawText(text, marqueeOffset + textWidth + width * 0.08f, baseY, marqueePaint)
         }
     }
 
