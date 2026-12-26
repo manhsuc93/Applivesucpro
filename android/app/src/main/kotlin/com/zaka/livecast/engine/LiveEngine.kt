@@ -278,6 +278,7 @@ class LiveEngine(
         val (ow, oh) = effectiveSize()
         var composer = overlayComposer
         if (composer == null || composer.bitmap.width != ow || composer.bitmap.height != oh) {
+            overlayComposer?.release()
             composer = OverlayComposer(ow, oh, context)
             overlayComposer = composer
             compositor?.setOverlay(composer.bitmap)
@@ -491,8 +492,6 @@ class LiveEngine(
             return false
         }
 
-        if (config.recordLocal) startRecording()
-
         publisher = RtmpPublisher(config.url) { onLog(it) }
         Thread {
             val connected = publisher?.connect() ?: false
@@ -501,6 +500,7 @@ class LiveEngine(
                 publisher?.sendMetadata(
                     mw, mh, config.fps, config.videoBitrate, config.audioBitrate
                 )
+                if (config.recordLocal) startRecording()
                 videoEncoder?.sendCachedConfig()
                 audioEncoder?.sendCachedConfig()
                 streaming = true
@@ -545,16 +545,21 @@ class LiveEngine(
 
     private fun stopStreamInternal() {
         streaming = false
-        runCatching { audioEncoder?.stop() }
-        audioEncoder = null
-        runCatching { publisher?.close() }
+        val pub = publisher
         publisher = null
+        runCatching { pub?.close() }
+
+        val aEnc = audioEncoder
+        audioEncoder = null
+        runCatching { aEnc?.stop() }
+
+        val vEnc = videoEncoder
+        videoEncoder = null
         gl?.post {
             runCatching {
                 compositor?.detachEncoderSurface()
-                videoEncoder?.stop()
+                vEnc?.stop()
             }
-            videoEncoder = null
         }
         if (recording) stopRecording()
         if (!serverRunning) stopStatsTimer()
@@ -576,6 +581,7 @@ class LiveEngine(
     fun setPort(port: Int) { ingestPort = port }
 
     fun startRecording(): Boolean {
+        if (recording && recorder != null) return true
         val dir = File(context.getExternalFilesDir(null), "recordings")
         if (!dir.exists()) dir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -621,7 +627,11 @@ class LiveEngine(
         stopStreamInternal()
         stopIngestItems()
         camera?.stop()
-        gl?.post { runCatching { compositor?.release() } }
+        gl?.post {
+            runCatching { overlayComposer?.release() }
+            overlayComposer = null
+            runCatching { compositor?.release() }
+        }
         runCatching { glThread?.quitSafely() }
         glThread = null
         gl = null
