@@ -19,6 +19,9 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  static const MethodChannel _engineChannel =
+      MethodChannel('com.zaka.livecast/core');
+
   final LiveBridge _bridge = LiveBridge.instance;
 
   live_types.LiveConfig _config = live_types.LiveConfig();
@@ -85,7 +88,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final ov = map['overlay'];
       if (cfg is Map<String, dynamic>) {
         final rawSource = cfg['source'] as String?;
-        final savedIngest = cfg['ingestViewEnabled'] as bool? ?? (rawSource == 'rtmp');
+        final savedIngest =
+            cfg['ingestViewEnabled'] as bool? ?? (rawSource == 'rtmp');
         _config = live_types.LiveConfig(
           streamUrl: cfg['streamUrl'] as String? ?? '',
           videoBitrate: (cfg['videoBitrate'] as num?)?.toInt() ?? 2500000,
@@ -154,8 +158,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     setState(() => _clockRunning = nextRunning);
     _syncClockTimer();
     try {
-      const ch = MethodChannel('livecast/engine');
-      await ch.invokeMethod(nextRunning ? 'startClock' : 'pauseClock');
+      await _engineChannel
+          .invokeMethod(nextRunning ? 'startClock' : 'pauseClock');
     } on MissingPluginException {
       await _bridge.applyOverlay(_overlay);
     } catch (_) {}
@@ -168,8 +172,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _clockSeconds = 0;
     });
     try {
-      const ch = MethodChannel('livecast/engine');
-      await ch.invokeMethod('resetClock');
+      await _engineChannel.invokeMethod('resetClock');
     } on MissingPluginException {
       await _bridge.applyOverlay(_overlay);
     } catch (_) {}
@@ -341,7 +344,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     padding: const EdgeInsets.only(bottom: 8),
                     child: _clockControlBar(compact: isLandscape),
                   ),
-                if (_showZoomSlider && _config.source == live_types.InputSource.cam)
+                if (_showZoomSlider &&
+                    _config.source == live_types.InputSource.cam)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: _zoomSliderBar(compact: isLandscape),
@@ -402,7 +406,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onPressed: _toggleClock,
               child: Text(
                 _clockRunning ? 'Tạm dừng' : 'Start',
-                style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
+                style:
+                    const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w700),
               ),
             ),
           ),
@@ -438,12 +443,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       child: Row(
         children: [
-          const Text('1.0x', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+          const Text('1.0x',
+              style: TextStyle(color: Colors.white70, fontSize: 11.5)),
           Expanded(
             child: SliderTheme(
               data: SliderTheme.of(context).copyWith(
                 trackHeight: 3,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                thumbShape:
+                    const RoundSliderThumbShape(enabledThumbRadius: 7),
               ),
               child: Slider(
                 value: _zoom,
@@ -455,7 +462,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
           ),
-          const Text('5.0x', style: TextStyle(color: Colors.white70, fontSize: 11.5)),
+          const Text('5.0x',
+              style: TextStyle(color: Colors.white70, fontSize: 11.5)),
           const SizedBox(width: 6),
           InkWell(
             borderRadius: BorderRadius.circular(12),
@@ -498,7 +506,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
     }
     return const Center(
-      child: Text('Nền tảng này chưa được hỗ trợ', style: TextStyle(color: Colors.white70)),
+      child: Text('Nền tảng này chưa được hỗ trợ',
+          style: TextStyle(color: Colors.white70)),
     );
   }
 
@@ -512,7 +521,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           _gestureStartPos = Offset(_overlay.scoreX, _overlay.scoreY);
         },
         onScaleUpdate: (d) {
-          final start = _gestureStartPos ?? Offset(_overlay.scoreX, _overlay.scoreY);
+          final start =
+              _gestureStartPos ?? Offset(_overlay.scoreX, _overlay.scoreY);
           setState(() {
             _overlay.scoreScale = (_gestureStartScale * d.scale).clamp(0.4, 3.5);
             if (d.pointerCount >= 1) {
@@ -530,7 +540,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Widget _topBar(bool live, {bool compact = false}) {
-    final statusColor = live ? const Color(0xFFE53935) : const Color(0xFF6B7280);
+    final statusColor =
+        live ? const Color(0xFFE53935) : const Color(0xFF6B7280);
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: compact ? 12 : 10,
@@ -546,7 +557,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           Container(
             width: 9,
             height: 9,
-            decoration: BoxDecoration(color: statusColor, shape: BoxShape.circle),
+            decoration:
+                BoxDecoration(color: statusColor, shape: BoxShape.circle),
           ),
           const SizedBox(width: 7),
           Text(
@@ -612,7 +624,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(width: 4),
             Text(
               label,
-              style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                  color: color, fontSize: 11, fontWeight: FontWeight.w700),
             ),
           ],
         ),
@@ -713,7 +726,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const SizedBox(height: 3),
             Text(
               label,
-              style: TextStyle(fontSize: 10, color: active ? activeColor : Colors.white70),
+              style: TextStyle(
+                  fontSize: 10, color: active ? activeColor : Colors.white70),
             ),
           ],
         ),
@@ -784,7 +798,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       child: Row(
         children: [
-          const Icon(Icons.warning_amber_rounded, size: 16, color: Colors.white),
+          const Icon(Icons.warning_amber_rounded,
+              size: 16, color: Colors.white),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -824,8 +839,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           title: const Text('Đang live'),
           content: const Text('Dừng live và thoát?'),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Ở lại')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Dừng & thoát')),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Ở lại')),
+            FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Dừng & thoát')),
           ],
         ),
       );
