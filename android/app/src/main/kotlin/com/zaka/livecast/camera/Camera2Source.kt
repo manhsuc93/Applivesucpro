@@ -14,6 +14,7 @@ import android.hardware.camera2.params.StreamConfigurationMap
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Range
 import android.util.Size
 import android.view.Surface
 import android.view.WindowManager
@@ -95,12 +96,24 @@ class Camera2Source(
         }
     }
 
+    private fun pickFpsRange(ch: CameraCharacteristics, targetFps: Int): Range<Int>? {
+        val ranges = ch.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: return null
+        if (ranges.isEmpty()) return null
+        val target = targetFps.coerceIn(15, 60)
+        return ranges.firstOrNull { it.lower == target && it.upper == target }
+            ?: ranges.firstOrNull { it.upper == target && it.lower >= 15 }
+            ?: ranges.minByOrNull { r ->
+                kotlin.math.abs(r.upper - target) * 10 + kotlin.math.abs(r.lower - target)
+            }
+    }
+
     fun start(
         texture: SurfaceTexture,
         preferExternal: Boolean,
         preferFront: Boolean,
         targetWidth: Int,
         targetHeight: Int,
+        targetFps: Int = 30,
     ): Boolean {
         if (!hasPermission()) {
             onLog("chưa có quyền camera")
@@ -144,6 +157,7 @@ class Camera2Source(
             val h = Handler(ht.looper)
             handler = h
             currentCameraId = id
+            val fpsRange = pickFpsRange(ch, targetFps)
 
             val stateCallback = object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
@@ -158,6 +172,9 @@ class Camera2Source(
                             set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                             set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                            if (fpsRange != null) {
+                                set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+                            }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 val minZoom = ch.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.lower ?: 1.0f
                                 set(CaptureRequest.CONTROL_ZOOM_RATIO, maxOf(1.0f, minZoom))
@@ -258,22 +275,26 @@ class Camera2Source(
 
     fun stop() {
         generation.incrementAndGet()
-        runCatching { session?.stopRepeating() }
-        runCatching { session?.close() }
-        session = null
-        runCatching { device?.close() }
-        device = null
-        runCatching { surface?.release() }
-        surface = null
+        val oldSession = session
+        val oldDevice = device
+        val oldSurface = surface
         val oldThread = thread
+        session = null
+        device = null
+        surface = null
         thread = null
         handler = null
-        runCatching {
-            oldThread?.quitSafely()
-            oldThread?.join(250)
-        }
         currentCameraId = null
         isFrontFacing = false
+
+        runCatching { oldSession?.stopRepeating() }
+        runCatching { oldSession?.close() }
+        runCatching { oldDevice?.close() }
+        runCatching { oldSurface?.release() }
+        runCatching {
+            oldThread?.quitSafely()
+            oldThread?.join(400)
+        }
     }
 
     @Suppress("unused")
