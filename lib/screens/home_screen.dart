@@ -570,21 +570,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 _ingestViewOn,
             onTap: _openOverlaySheet,
           ),
-          _roundBtn(
-            icon: _stats.recording ? Icons.fiber_manual_record : Icons.fiber_manual_record_outlined,
-            label: _stats.recording ? 'Dừng ghi' : 'Ghi',
-            active: _stats.recording,
-            activeColor: const Color(0xFFEF4444),
-            onTap: () async {
-              if (_stats.recording) {
-                await _bridge.stopRecording();
-              } else {
-                final ok = await _bridge.startRecording();
-                if (!ok) _toast('Không ghi được — thiếu quyền hoặc bộ nhớ');
-              }
-              setState(() {});
-            },
-          ),
         ],
       ),
     );
