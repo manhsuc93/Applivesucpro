@@ -1,5 +1,6 @@
 package com.zaka.livecast.rtmp
 
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
@@ -257,7 +258,8 @@ class RtmpChunkReader(private val input: InputStream) {
 }
 
 /** Ghi chunk RTMP ra socket. */
-class RtmpChunkWriter(private val output: OutputStream) {
+class RtmpChunkWriter(output: OutputStream) {
+    private val bufferedOut = BufferedOutputStream(output, 64 * 1024)
     var chunkSize: Int = 128
     private val lastTs = HashMap<Int, Int>()
 
@@ -299,8 +301,8 @@ class RtmpChunkWriter(private val output: OutputStream) {
             off += n
             first = false
         }
-        output.write(out.toByteArray())
-        output.flush()
+        bufferedOut.write(out.toByteArray())
+        bufferedOut.flush()
         lastTs[csid] = ts
     }
 
