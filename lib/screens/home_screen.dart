@@ -162,7 +162,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _toggleStream() async {
     if (_stats.streaming) {
       await _bridge.stopStream();
-      if (_config.recordLocal) await _bridge.stopRecording();
       setState(() {});
       return;
     }
@@ -180,7 +179,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     await _bridge.applyOverlay(_overlay);
     final ok = await _bridge.startStream(_config);
-    if (ok && _config.recordLocal) await _bridge.startRecording();
     if (!mounted) return;
     setState(() {});
     if (!ok) _toast('Không kết nối được máy chủ RTMP — kiểm tra lại địa chỉ / mạng');
@@ -219,13 +217,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await _bridge.setPreviewSource(_config.source);
       }
     } else {
-      // Có thể người dùng đã bật/tắt server RTMP trong trang cài đặt.
       await _refreshServerState();
     }
   }
 
   Future<void> _refreshServerState() async {
-    // Native tự phát sự kiện state; chỉ cần dựng lại UI.
     if (mounted) setState(() {});
   }
 
