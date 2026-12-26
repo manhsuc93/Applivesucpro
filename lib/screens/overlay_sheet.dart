@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/live_bridge.dart';
 import '../core/live_types.dart' as live_types;
@@ -24,6 +25,9 @@ class OverlaySheet extends StatefulWidget {
 }
 
 class _OverlaySheetState extends State<OverlaySheet> {
+  static const MethodChannel _engineChannel =
+      MethodChannel('com.zaka.livecast/core');
+
   late final live_types.OverlayState _ov =
       live_types.OverlayState.fromJson(widget.overlay.toJson());
   final LiveBridge _bridge = LiveBridge.instance;
@@ -39,6 +43,32 @@ class _OverlaySheetState extends State<OverlaySheet> {
   void _setScoreX(double x) {
     _ov.scoreX = x.clamp(0.0, 1.0);
     _push();
+  }
+
+  Future<void> _toggleClock() async {
+    final nextRunning = !_ov.clockRunning;
+    setState(() {
+      _ov.clockVisible = true;
+      _ov.clockRunning = nextRunning;
+    });
+    try {
+      await _engineChannel
+          .invokeMethod(nextRunning ? 'startClock' : 'pauseClock');
+    } on MissingPluginException {
+      _bridge.applyOverlay(_ov);
+    } catch (_) {}
+  }
+
+  Future<void> _resetClock() async {
+    setState(() {
+      _ov.clockRunning = false;
+      _ov.clockSeconds = 0;
+    });
+    try {
+      await _engineChannel.invokeMethod('resetClock');
+    } on MissingPluginException {
+      _bridge.applyOverlay(_ov);
+    } catch (_) {}
   }
 
   Future<void> _handleIngestSwitch(bool enabled) async {
@@ -114,7 +144,8 @@ class _OverlaySheetState extends State<OverlaySheet> {
                   const Spacer(),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(_ov),
-                    child: const Text('XONG', style: TextStyle(fontWeight: FontWeight.w800)),
+                    child: const Text('XONG',
+                        style: TextStyle(fontWeight: FontWeight.w800)),
                   ),
                 ],
               ),
@@ -132,12 +163,14 @@ class _OverlaySheetState extends State<OverlaySheet> {
                         children: [
                           Text(
                             'Địa chỉ nhận: rtmp://<IP-máy-này>:${widget.ingestPort}/live',
-                            style: const TextStyle(fontSize: 12, color: Colors.white70),
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.white70),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             'Kết nối hiện tại: ${widget.serverClients} máy phát',
-                            style: const TextStyle(fontSize: 11.5, color: Color(0xFF34D399)),
+                            style: const TextStyle(
+                                fontSize: 11.5, color: Color(0xFF34D399)),
                           ),
                         ],
                       ),
@@ -154,11 +187,13 @@ class _OverlaySheetState extends State<OverlaySheet> {
                           Row(
                             children: [
                               Expanded(
-                                child: _teamField('Đội A', _ov.teamA, (v) => _ov.teamA = v),
+                                child: _teamField('Đội A', _ov.teamA,
+                                    (v) => _ov.teamA = v),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
-                                child: _teamField('Đội B', _ov.teamB, (v) => _ov.teamB = v),
+                                child: _teamField('Đội B', _ov.teamB,
+                                    (v) => _ov.teamB = v),
                               ),
                             ],
                           ),
@@ -176,7 +211,9 @@ class _OverlaySheetState extends State<OverlaySheet> {
                               }),
                             ],
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 8),
+                          _clockSection(),
+                          const SizedBox(height: 8),
                           _scoreAlignRow(),
                           Row(
                             children: [
@@ -200,7 +237,8 @@ class _OverlaySheetState extends State<OverlaySheet> {
                           ),
                           const Text(
                             'Kéo / chụm 2 ngón trực tiếp trên khung hình để dời và phóng to bàn tỉ số.',
-                            style: TextStyle(fontSize: 11, color: Colors.white54),
+                            style:
+                                TextStyle(fontSize: 11, color: Colors.white54),
                           ),
                         ],
                       ),
@@ -229,7 +267,8 @@ class _OverlaySheetState extends State<OverlaySheet> {
                           ),
                           Row(
                             children: [
-                              const Text('Tốc độ', style: TextStyle(fontSize: 12.5)),
+                              const Text('Tốc độ',
+                                  style: TextStyle(fontSize: 12.5)),
                               Expanded(
                                 child: Slider(
                                   value: _ov.marqueeSpeed.clamp(40, 420),
@@ -312,6 +351,66 @@ class _OverlaySheetState extends State<OverlaySheet> {
     );
   }
 
+  Widget _clockSection() {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF16181D),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.timer_outlined, size: 18, color: Colors.white70),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Đồng hồ trên bảng tỉ số',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+              ),
+              Switch(
+                value: _ov.clockVisible,
+                onChanged: (v) {
+                  _ov.clockVisible = v;
+                  _push();
+                },
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: FilledButton.tonalIcon(
+                  onPressed: _toggleClock,
+                  icon: Icon(
+                    _ov.clockRunning ? Icons.pause : Icons.play_arrow,
+                    size: 18,
+                  ),
+                  label: Text(
+                    _ov.clockRunning ? 'Tạm dừng' : 'Bắt đầu',
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _resetClock,
+                  icon: const Icon(Icons.restart_alt, size: 18),
+                  label: const Text('Reset 00:00'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _scoreAlignRow() {
     Widget alignBtn(String label, IconData icon, double targetX) {
       final active = (_ov.scoreX - targetX).abs() < 0.14;
@@ -324,8 +423,10 @@ class _OverlaySheetState extends State<OverlaySheet> {
             visualDensity: VisualDensity.compact,
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
             foregroundColor: active ? Colors.white : Colors.white70,
-            backgroundColor: active ? const Color(0xFF2B3548) : Colors.transparent,
-            side: BorderSide(color: active ? const Color(0xFF60A5FA) : Colors.white24),
+            backgroundColor:
+                active ? const Color(0xFF2B3548) : Colors.transparent,
+            side: BorderSide(
+                color: active ? const Color(0xFF60A5FA) : Colors.white24),
           ),
         ),
       );
@@ -365,7 +466,8 @@ class _OverlaySheetState extends State<OverlaySheet> {
               Expanded(
                 child: Text(
                   title,
-                  style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                  style: const TextStyle(
+                      fontSize: 13.5, fontWeight: FontWeight.w700),
                 ),
               ),
               Switch(value: value, onChanged: onChanged),
@@ -397,7 +499,8 @@ class _OverlaySheetState extends State<OverlaySheet> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+        Text(label,
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
         IconButton(
           onPressed: () => onChange(value - 1),
           icon: const Icon(Icons.remove_circle_outline, size: 20),
@@ -456,7 +559,8 @@ class _OverlaySheetState extends State<OverlaySheet> {
                 onChanged: onScale,
               ),
             ),
-            Text('${scale.toStringAsFixed(1)}x', style: const TextStyle(fontSize: 12)),
+            Text('${scale.toStringAsFixed(1)}x',
+                style: const TextStyle(fontSize: 12)),
           ],
         ),
       ],
