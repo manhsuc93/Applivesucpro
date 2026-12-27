@@ -592,6 +592,7 @@ class LiveEngine(
         config = StreamConfig(map)
         micOn = config.audioEnabled
         lastError = null
+        if (config.recordLocal) startRecording()
         val g = gl ?: return false
         var ok = false
         val latch = CountDownLatch(1)
@@ -627,6 +628,7 @@ class LiveEngine(
         runCatching { latch.await(3, TimeUnit.SECONDS) }
         if (!ok) {
             onLog("không khởi động được bộ mã hoá")
+            if (recording) stopRecording()
             return false
         }
 
@@ -634,7 +636,6 @@ class LiveEngine(
             config.url,
             onLog = { onLog(it) },
             onDisconnected = {
-                if (recording) stopRecording()
                 streaming = false
                 pushStats()
             },
@@ -646,7 +647,6 @@ class LiveEngine(
                 publisher?.sendMetadata(
                     mw, mh, config.fps, config.videoBitrate, config.audioBitrate
                 )
-                if (config.recordLocal) startRecording()
                 startAudio()
                 videoEncoder?.sendCachedConfig()
                 audioEncoder?.sendCachedConfig()
