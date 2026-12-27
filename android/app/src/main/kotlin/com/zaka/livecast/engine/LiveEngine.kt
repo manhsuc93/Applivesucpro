@@ -222,6 +222,7 @@ class LiveEngine(
     private var config = StreamConfig(emptyMap<String, Any?>())
     private var micOn = true
     private var useIngest = false
+    @Volatile private var switchingSource = false
 
     @Volatile var previewing = false; private set
     @Volatile var streaming = false; private set
@@ -289,7 +290,18 @@ class LiveEngine(
         ht.start()
         glThread = ht
         gl = Handler(ht.looper)
-        camera = Camera2Source(context) { msg -> onLog(msg) }
+        camera = Camera2Source(
+            context = context,
+            onLog = { msg -> onLog(msg) },
+            onExternalDisconnected = {
+                statsHandler.post {
+                    if (currentSource == "hdmi" && !switchingSource) {
+                        onLog("mất nguồn HDMI/UVC, tự động chuyển về camera máy")
+                        setPreviewSource("cam")
+                    }
+                }
+            },
+        )
     }
 
     fun attachPreview(surface: Surface, width: Int, height: Int) {
@@ -456,34 +468,40 @@ class LiveEngine(
     }
 
     fun setPreviewSource(source: String): Boolean {
-        val target = if (source == "hdmi") "hdmi" else "cam"
-        currentSource = target
-        useIngest = false
-        val c = compositor
-        val st = c?.cameraSurfaceTexture()
-        if (c == null || st == null) {
-            onLog("preview chưa sẵn sàng")
-            return false
+        if (switchingSource) return false
+        switchingSource = true
+        return try {
+            val target = if (source == "hdmi") "hdmi" else "cam"
+            currentSource = target
+            useIngest = false
+            val c = compositor
+            val st = c?.cameraSurfaceTexture()
+            if (c == null || st == null) {
+                onLog("preview chưa sẵn sàng")
+                return false
+            }
+            val (tw, th) = effectiveSize()
+            camera?.rememberTexture(st)
+            previewing = true
+            val ok = camera?.start(
+                st,
+                preferExternal = target == "hdmi",
+                preferFront = false,
+                targetWidth = tw,
+                targetHeight = th,
+                targetFps = config.fps,
+            ) ?: false
+            if (ok) {
+                val cam = camera
+                c.setCameraRotation(cam?.displayRotationDegrees ?: 0)
+                c.setSourceSize(cam?.sourceWidth ?: 1280, cam?.sourceHeight ?: 720)
+                c.setCameraMirror(cam?.isFrontFacing == true)
+                pushStats()
+            }
+            ok
+        } finally {
+            switchingSource = false
         }
-        val (tw, th) = effectiveSize()
-        camera?.rememberTexture(st)
-        previewing = true
-        val ok = camera?.start(
-            st,
-            preferExternal = target == "hdmi",
-            preferFront = false,
-            targetWidth = tw,
-            targetHeight = th,
-            targetFps = config.fps,
-        ) ?: false
-        if (ok) {
-            val cam = camera
-            c.setCameraRotation(cam?.displayRotationDegrees ?: 0)
-            c.setSourceSize(cam?.sourceWidth ?: 1280, cam?.sourceHeight ?: 720)
-            c.setCameraMirror(cam?.isFrontFacing == true)
-            pushStats()
-        }
-        return ok
     }
 
     fun setZoom(zoom: Float): Boolean {
