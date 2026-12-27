@@ -69,6 +69,7 @@ class GlCompositor {
     @Volatile private var cameraRotationDegrees = 0
     @Volatile private var rotationOffsetDegrees = -90
     @Volatile private var mirrorFrontCamera = false
+    @Volatile private var externalSource = false
 
     @Volatile
     var ready = false
@@ -90,7 +91,8 @@ class GlCompositor {
     fun attachEncoderSurface(surface: Surface, w: Int, h: Int): Boolean {
         if (!ready || !surface.isValid) return false
         if (encoderSurface != EGL14.EGL_NO_SURFACE) {
-            EGL14.eglDestroySurface(display, encoderSurface)
+            runCatching { makeCurrent(previewSurface) }
+            runCatching { EGL14.eglDestroySurface(display, encoderSurface) }
             encoderSurface = EGL14.EGL_NO_SURFACE
         }
         encoderSurface = EGL14.eglCreateWindowSurface(display, config, surface, intArrayOf(EGL14.EGL_NONE), 0)
@@ -102,6 +104,7 @@ class GlCompositor {
     fun detachEncoderSurface() {
         if (!ready) return
         if (encoderSurface != EGL14.EGL_NO_SURFACE) {
+            runCatching { makeCurrent(previewSurface) }
             runCatching { EGL14.eglDestroySurface(display, encoderSurface) }
             encoderSurface = EGL14.EGL_NO_SURFACE
         }
@@ -327,6 +330,10 @@ class GlCompositor {
         mirrorFrontCamera = front
     }
 
+    fun setExternalSource(external: Boolean) {
+        externalSource = external
+    }
+
     fun setOverlay(bitmap: Bitmap?) {
         overlayBitmap = bitmap
         overlayDirty = true
@@ -375,10 +382,10 @@ class GlCompositor {
 
     /**
      * Dùng trực tiếp ma trận chuẩn hóa từ SurfaceTexture.getTransformMatrix(texMatrix),
-     * chỉ áp dụng góc bù tùy chọn (rotationOffsetDegrees) và mirror ngang theo trục UV.
+     * chỉ áp dụng góc bù tùy chọn (rotationOffsetDegrees) cho camera máy và mirror ngang theo trục UV.
      */
     private fun applyCameraTransform() {
-        val effectiveOffset = if (viewW > viewH) rotationOffsetDegrees else 0
+        val effectiveOffset = if (!externalSource && viewW > viewH) rotationOffsetDegrees else 0
         val offset = ((effectiveOffset % 360) + 360) % 360
         if (offset == 0 && !mirrorFrontCamera) return
 
@@ -409,7 +416,7 @@ class GlCompositor {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
-        val rotated = !useIngest && (cameraRotationDegrees == 90 || cameraRotationDegrees == 270)
+        val rotated = !useIngest && !externalSource && (cameraRotationDegrees == 90 || cameraRotationDegrees == 270)
         val effSrcW = if (rotated) srcH else srcW
         val effSrcH = if (rotated) srcW else srcH
         val (sx, sy) = computeCropScale(effSrcW, effSrcH, targetW, targetH)
