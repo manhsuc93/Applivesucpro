@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class Camera2Source(
     private val context: Context,
     private val onLog: (String) -> Unit = {},
+    private val onExternalDisconnected: (() -> Unit)? = null,
 ) {
     private val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val generation = AtomicInteger(0)
@@ -39,6 +40,9 @@ class Camera2Source(
 
     @Volatile
     private var currentZoomRatio: Float = 1.0f
+
+    @Volatile
+    private var externalDisconnectedFired = false
 
     var currentCameraId: String? = null
         private set
@@ -195,6 +199,7 @@ class Camera2Source(
         }
         stop()
         val myGen = generation.incrementAndGet()
+        externalDisconnectedFired = false
         return try {
             val ch = manager.getCameraCharacteristics(id)
             currentCharacteristics = ch
@@ -278,14 +283,36 @@ class Camera2Source(
 
                 override fun onDisconnected(camera: CameraDevice) {
                     runCatching { camera.close() }
-                    if (generation.get() == myGen) device = null
+                    val shouldFallback = external && generation.get() == myGen && !externalDisconnectedFired
+                    if (generation.get() == myGen) {
+                        device = null
+                        session = null
+                        currentCameraId = null
+                        isExternal = false
+                        isFrontFacing = false
+                    }
                     onLog("camera bị ngắt")
+                    if (shouldFallback) {
+                        externalDisconnectedFired = true
+                        onExternalDisconnected?.invoke()
+                    }
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
                     runCatching { camera.close() }
-                    if (generation.get() == myGen) device = null
+                    val shouldFallback = external && generation.get() == myGen && !externalDisconnectedFired
+                    if (generation.get() == myGen) {
+                        device = null
+                        session = null
+                        currentCameraId = null
+                        isExternal = false
+                        isFrontFacing = false
+                    }
                     onLog("camera lỗi $error")
+                    if (shouldFallback) {
+                        externalDisconnectedFired = true
+                        onExternalDisconnected?.invoke()
+                    }
                 }
             }
             manager.openCamera(id, stateCallback, h)
@@ -347,6 +374,7 @@ class Camera2Source(
     }
 
     fun stop() {
+        externalDisconnectedFired = true
         generation.incrementAndGet()
         val oldSession = session
         val oldDevice = device
